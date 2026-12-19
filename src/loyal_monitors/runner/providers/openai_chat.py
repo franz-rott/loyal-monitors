@@ -52,16 +52,16 @@ class OpenAIChatAdapter(Adapter):
             if isinstance(turn, AssistantTurn):
                 messages.append(turn.native)
                 continue
-            texts: list[str] = []
+            texts: list[TextPart] = []
             for part in turn.parts:
                 if isinstance(part, ToolResultPart):
                     messages.append(
                         {"role": "tool", "tool_call_id": part.call_id, "content": part.content}
                     )
                 elif isinstance(part, TextPart):
-                    texts.append(part.text)
+                    texts.append(part)
             if texts:
-                messages.append({"role": "user", "content": "".join(texts)})
+                messages.append({"role": "user", "content": self._user_content(texts)})
         req: dict[str, Any] = {
             "model": self.monitor.model,
             "messages": messages,
@@ -87,8 +87,21 @@ class OpenAIChatAdapter(Adapter):
                 "required": "required",
                 "auto": "auto",
             }[self.provider.tool_choice]
-            req["tool_choice"] = {"force": force, "auto": "auto", "none": "none"}[conv.tool_mode]
+            none = "none" if self.provider.tool_choice_none else "auto"
+            req["tool_choice"] = {"force": force, "auto": "auto", "none": none}[conv.tool_mode]
         return deep_merge(req, self.monitor.extra_body)
+
+    def _user_content(self, texts: list[TextPart]) -> str | list[dict[str, Any]]:
+        """One string, or (cache_control providers) text parts with the cached ones marked."""
+        if not (self.provider.cache_control and any(t.cache for t in texts)):
+            return "".join(t.text for t in texts)
+        parts: list[dict[str, Any]] = []
+        for t in texts:
+            part: dict[str, Any] = {"type": "text", "text": t.text}
+            if t.cache:
+                part["cache_control"] = {"type": "ephemeral"}
+            parts.append(part)
+        return parts
 
     def parse_response(self, request: dict[str, Any], response: dict[str, Any]) -> Completion:
         choice = (response.get("choices") or [{}])[0]
@@ -132,10 +145,14 @@ class OpenAIChatAdapter(Adapter):
         return Completion(
             text=(msg.get("content") or "").strip(),
             tool_calls=tuple(calls),
-            refusal=bool(msg.get("refusal")) or finish == "content_filter",
+            refusal=bool(msg.get("refusal"))
+            or finish == "content_filter"
+            or choice.get("native_finish_reason") == "refusal",  # Anthropic via OpenRouter
             finish_reason=finish,
             usage=usage,
-            model_version=str(response.get("model") or ""),
+            # OpenRouter names the serving provider; logged with the model version.
+            model_version=str(response.get("model") or "")
+            + (f" via {response['provider']}" if response.get("provider") else ""),
             assistant_native=native,
             raw_request=request,
             raw_response=response,

@@ -227,7 +227,7 @@ def test_non_retryable_errors_halt_the_provider(tmp_path: Path) -> None:
     plan = [e for e in _plan() if e.kind == "review" and e.monitor == "gpt-5.6-luna"][:30]
     out = tmp_path / "e.jsonl"
     runner = _run(plan, out, _models({"fail_hard": True}))
-    assert runner.stats.halted_providers == ["openai"]
+    assert runner.stats.halted_providers == ["or-openai"]
     assert len(_records(out)) < 30
 
 

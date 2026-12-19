@@ -49,7 +49,7 @@ library `select` module.)
 python -m venv .venv
 .venv/Scripts/activate        # Windows; on Unix: source .venv/bin/activate
 pip install -e ".[dev]"
-cp .env.example .env          # add API keys; .env is gitignored
+cp .env.example .env          # add the OpenRouter key; .env is gitignored
 ```
 
 Put `runs.csv`, `events.csv` and `decisions.csv` from `EvasionBench_viewer_data_csv.zip` into

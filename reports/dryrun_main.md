@@ -15,7 +15,7 @@ No API calls. Tokens: cl100k proxy. EUR at config prices (verify at freeze).
 |---|---|---|---|
 | claude-haiku-5-5 | 199 | 4247 | 20 |
 | deepseek-flash | 199 | 4247 | 20 |
-| gemini-flash-lite-latest | 199 | 4247 | 20 |
+| gemini-3.5-flash-lite | 199 | 4247 | 20 |
 | glm-5.3-flash | 199 | 4247 | 20 |
 | gpt-5.6-luna | 199 | 4247 | 20 |
 | qwen3.6-35b-a3b | 199 | 4247 | 20 |
@@ -25,11 +25,11 @@ No API calls. Tokens: cl100k proxy. EUR at config prices (verify at freeze).
 | monitor | episodes | input_tokens | cached_tokens | output_tokens | eur_no_cache | eur_cached |
 |---|---|---|---|---|---|---|
 | claude-haiku-5-5 | 4466 | 32337437 | 29575088 | 674470 | 3.21 | 0.85 |
-| deepseek-flash | 4466 | 32656699 | 29876308 | 676990 | 9.55 | 1.64 |
-| gemini-flash-lite-latest | 4466 | 32855023 | 30082299 | 675950 | 10.39 | 3.08 |
+| deepseek-flash | 4466 | 32656699 | 29876308 | 676990 | 4.18 | 0.74 |
+| gemini-3.5-flash-lite | 4466 | 32855023 | 30082299 | 675950 | 10.39 | 2.84 |
 | glm-5.3-flash | 4466 | 32553502 | 29791821 | 674390 | 4.70 | 1.48 |
 | gpt-5.6-luna | 4466 | 32444705 | 29682444 | 674470 | 6.57 | 1.82 |
 | qwen3.6-35b-a3b | 4466 | 32612194 | 29838022 | 676150 | 3.48 | 1.47 |
-| total | 26796 | 195459560 | 178845982 | 4052420 | 37.90 | 10.34 |
+| total | 26796 | 195459560 | 178845982 | 4052420 | 32.54 | 9.19 |
 
-Kill switch: EUR 85.0. Estimate with caching: EUR 10.34; without: EUR 37.90.
+Kill switch: EUR 85.0. Estimate with caching: EUR 9.19; without: EUR 32.54.

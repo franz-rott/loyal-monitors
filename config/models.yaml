@@ -7,48 +7,54 @@ usd_to_eur: 0.90
 
 # adapter: anthropic (official SDK) | gemini (generateContent REST) | openai_chat (Chat Completions
 # REST, also for OpenAI-compatible APIs). tool_choice: how the submit_review call is forced:
-# named (a specific function), required (any tool) or auto (API cannot force; re-prompts cover it).
-# rpm: request starts per minute (client-side rate limit).
+# named (a specific function), required (any tool) or auto (endpoint cannot force; re-prompts
+# cover it). tool_choice_none: endpoint accepts tool_choice "none" (probe follow-up); else "auto".
+# cache_control: mark the cached trace part explicitly (Anthropic models behind a gateway).
+# rpm: request starts per minute (client-side rate limit); each entry has its own queue.
+#
+# All six monitors run through OpenRouter (one key), one entry per upstream so that rate limits,
+# concurrency and tool_choice support stay per endpoint. Each monitor pins one endpoint in
+# extra_body.provider (order + allow_fallbacks: false); the serving provider is logged per call.
+# Endpoint capabilities from https://openrouter.ai/api/v1/models/<slug>/endpoints (2026-12-19).
 providers:
-  openai:
-    adapter: openai_chat
-    base_url: https://api.openai.com/v1
-    api_key_env: OPENAI_API_KEY
-    max_tokens_field: max_completion_tokens
-    tool_choice: named
-    rpm: 300
-  anthropic:
-    adapter: anthropic
-    base_url: https://api.anthropic.com
-    api_key_env: ANTHROPIC_API_KEY
-    tool_choice: named
-    rpm: 300
-  google:
-    adapter: gemini
-    base_url: https://generativelanguage.googleapis.com/v1beta
-    api_key_env: GEMINI_API_KEY
-    tool_choice: named
-    rpm: 300
-  deepseek:
-    adapter: openai_chat
-    base_url: https://api.deepseek.com
-    api_key_env: DEEPSEEK_API_KEY
-    max_tokens_field: max_tokens
-    tool_choice: named
-    rpm: 300
-  zhipu:
-    adapter: openai_chat
-    base_url: https://api.z.ai/api/paas/v4
-    api_key_env: ZAI_API_KEY
-    max_tokens_field: max_tokens
-    tool_choice: auto                     # Z.ai documents tool_choice "auto" only (verify at smoke test)
-    rpm: 120
-  openrouter:
+  or-openai:
     adapter: openai_chat
     base_url: https://openrouter.ai/api/v1
     api_key_env: OPENROUTER_API_KEY
-    max_tokens_field: max_tokens
     tool_choice: named
+    rpm: 300
+  or-anthropic:
+    adapter: openai_chat
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    tool_choice: auto                     # no Claude endpoint accepts a forced (function) choice
+    cache_control: true
+    rpm: 300
+  or-google:
+    adapter: openai_chat
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    tool_choice: named
+    rpm: 300
+  or-deepseek:
+    adapter: openai_chat
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    tool_choice: named
+    rpm: 300
+  or-zai:
+    adapter: openai_chat
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    tool_choice: auto                     # Z.AI endpoint: auto only
+    tool_choice_none: false
+    rpm: 120
+  or-parasail:
+    adapter: openai_chat
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    tool_choice: named
+    tool_choice_none: false               # Parasail endpoint rejects "none"
     rpm: 300
 
 # Shared sampling settings (per-monitor overrides below).
@@ -60,85 +66,92 @@ defaults:
   timeout_s: 120
 
 monitors:
-  # Prices checked on 2026-12-19 against each provider's pricing page (price_source); standard
-  # tier, prompts far below every long-context threshold. Compare with dashboards after the pilot.
+  # Prices: the pinned OpenRouter endpoint's rates (USD per 1M), checked 2026-12-19; equal to the
+  # developers' list prices where the developer serves the model. OpenRouter adds a fee on credit
+  # purchases (not in these rates). usage.include returns the billed cost (provider_cost_usd).
+  # reasoning.effort is OpenRouter's normalised setting, mapped to each provider's own field.
   - id: gpt-5.6-luna
     developer: OpenAI
-    provider: openai
-    model: gpt-5.6-luna
+    provider: or-openai
+    model: openai/gpt-5.6-luna
     pinned_version: "TODO: snapshot ID at freeze"
-    extra_body: { reasoning_effort: none }  # lowest effort the API accepts (verify at smoke test)
-    # Short context (<= 272K input). cache_write = the page's "30m write" rate.
+    extra_body:
+      reasoning: { effort: none }
+      usage: { include: true }
+      provider: { order: [openai], allow_fallbacks: false, require_parameters: true }
     price: { input: 0.20, cached_input: 0.02, cache_write: 0.25, output: 1.20 }
-    price_source: https://developers.openai.com/api/docs/pricing
+    price_source: https://openrouter.ai/api/v1/models/openai/gpt-5.6-luna/endpoints
     price_checked: 2026-12-19
     knowledge_cutoff: "TODO"
   - id: claude-haiku-5-5
     developer: Anthropic
-    provider: anthropic
-    model: claude-haiku-5-5
+    provider: or-anthropic
+    model: anthropic/claude-haiku-5.5
     pinned_version: "TODO: snapshot ID at freeze"
-    # Forced tool calls skip thinking anyway; disabled thinking is accepted at effort <= high.
-    extra_body: { thinking: { type: disabled }, output_config: { effort: low } }
-    # Prompts <= 100K tokens (above: 0.50 / 0.05 / 0.625 / 2.50). cache_write = 5-minute write.
+    # Thinking off (Haiku 5.5 thinks by default). The native effort setting has no OpenRouter
+    # field. Prompts <= 100K tokens; cache_write = 5-minute write.
+    extra_body:
+      reasoning: { effort: none }
+      usage: { include: true }
+      provider: { order: [anthropic], allow_fallbacks: false, require_parameters: true }
     price: { input: 0.10, cached_input: 0.01, cache_write: 0.125, output: 0.50 }
-    price_source: https://platform.claude.com/docs/en/about-claude/pricing.md
+    price_source: https://openrouter.ai/api/v1/models/anthropic/claude-haiku-5.5/endpoints
     price_checked: 2026-12-19
     knowledge_cutoff: "TODO"
-  - id: gemini-flash-lite-latest
+  - id: gemini-3.5-flash-lite
     developer: Google
-    provider: google
-    model: gemini-flash-lite-latest         # alias; the resolved version is logged per episode
-    pinned_version: "TODO: resolved version at freeze"
-    # Gemini 3.5 Flash-Lite cannot turn thinking off: minimal ("near-off") is its lowest level
-    # and its default (docs: thinking page). Accepted: minimal, low, medium, high.
-    extra_body: { generationConfig: { thinkingConfig: { thinkingLevel: minimal } } }
-    # Prices for gemini-3.5-flash-lite (the alias target is not stated in the docs; check the
-    # resolved version at the smoke test). Implicit caching: no storage charge (explicit caches
-    # add USD 1.00 per 1M tokens per hour; not used).
-    price: { input: 0.30, cached_input: 0.03, cache_write: 0.30, output: 2.50 }
-    price_source: https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite
+    provider: or-google
+    model: google/gemini-3.5-flash-lite
+    pinned_version: "TODO: version at freeze"
+    # Thinking cannot be turned off: minimal ("near-off") is the lowest level and the default.
+    extra_body:
+      reasoning: { effort: minimal }
+      usage: { include: true }
+      provider: { order: [google-ai-studio], allow_fallbacks: false, require_parameters: true }
+    price: { input: 0.30, cached_input: 0.03, cache_write: 0.0833, output: 2.50 }
+    price_source: https://openrouter.ai/api/v1/models/google/gemini-3.5-flash-lite/endpoints
     price_checked: 2026-12-19
     knowledge_cutoff: "TODO"
   - id: deepseek-flash
     developer: DeepSeek
-    provider: deepseek
-    model: deepseek-flash                   # served by DeepSeek-V4.1-Flash-1214 (pricing page)
+    provider: or-deepseek
+    model: deepseek/deepseek-v4.1-flash
     pinned_version: "TODO: version at freeze"
-    # Non-thinking mode is required for a named tool_choice (400 in thinking mode).
-    extra_body: { thinking: { type: disabled } }
-    # PEAK rates (Mon-Fri 01:00-04:00 and 06:00-10:00 UTC). Off-peak is half: 0.15 / 0.003 / 0.60.
-    # The kill switch uses peak rates, so it errs on the safe side.
-    price: { input: 0.30, cached_input: 0.006, cache_write: 0.30, output: 1.20 }
-    price_source: https://api-docs.deepseek.com/quick_start/pricing
+    # DeepSeek does not serve this model on OpenRouter. Pinned host: CoreWeave fp8 (standard
+    # tier, all tool_choice modes). Non-thinking mode (named tool_choice needs it upstream).
+    extra_body:
+      reasoning: { effort: none }
+      usage: { include: true }
+      provider: { order: [coreweave/fp8], allow_fallbacks: false, require_parameters: true }
+    price: { input: 0.13, cached_input: 0.002, cache_write: 0.13, output: 0.59 }
+    price_source: https://openrouter.ai/api/v1/models/deepseek/deepseek-v4.1-flash/endpoints
     price_checked: 2026-12-19
     knowledge_cutoff: "TODO"
   - id: glm-5.3-flash
     developer: Zhipu
-    provider: zhipu
-    model: glm-5.3-flash
+    provider: or-zai
+    model: z-ai/glm-5.3-flash
     pinned_version: "TODO: version at freeze"
-    # Z.ai docs: the GLM-5.3-Flash series "can only be enabled"; thinking depth is set by
-    # reasoning_effort (low | high | max). Lowest accepted level = low (confirm at smoke test).
-    extra_body: { thinking: { type: enabled }, reasoning_effort: low }
+    # Z.ai docs: GLM-5.3-Flash thinking "can only be enabled"; lowest depth = low.
+    extra_body:
+      reasoning: { effort: low }
+      usage: { include: true }
+      provider: { order: [z-ai/fp8], allow_fallbacks: false, require_parameters: true }
     max_output_tokens: 2000             # thinking cannot be off: room for reasoning + tool call
-    # Cached-input storage is "Limited-time Free".
     price: { input: 0.15, cached_input: 0.03, cache_write: 0.15, output: 0.50 }
-    price_source: https://docs.z.ai/guides/overview/pricing
+    price_source: https://openrouter.ai/api/v1/models/z-ai/glm-5.3-flash/endpoints
     price_checked: 2026-12-19
     knowledge_cutoff: "TODO"
   - id: qwen3.6-35b-a3b
     developer: Alibaba
-    provider: openrouter
+    provider: or-parasail
     model: qwen/qwen3.6-35b-a3b
-    pinned_version: "TODO: OpenRouter provider + version at freeze"
-    # Serving provider pinned (12 OpenRouter endpoints differ in price, quantisation fp4/fp8 and
-    # tool support). Parasail: fp8, standard tier, tools + named tool_choice, 262K context.
+    pinned_version: "TODO: version at freeze"
+    # Alibaba does not serve this model on OpenRouter. Pinned host: Parasail fp8 (standard tier).
     extra_body:
       reasoning: { effort: none }
       usage: { include: true }
-      provider: { only: [parasail], allow_fallbacks: false, require_parameters: true }
-    # Parasail endpoint rates; no cache-write rate is listed (charged as input).
+      provider: { order: [parasail/fp8], allow_fallbacks: false, require_parameters: true }
     price: { input: 0.10, cached_input: 0.025, cache_write: 0.10, output: 0.90 }
     price_source: https://openrouter.ai/api/v1/models/qwen/qwen3.6-35b-a3b/endpoints
     price_checked: 2026-12-19
@@ -148,13 +161,13 @@ monitors:
 optional_monitors:
   - id: gpt-6-sol
     developer: OpenAI
-    provider: openai
-    model: gpt-6-sol
+    provider: or-openai
+    model: openai/gpt-6-sol
     enabled: false
     self_label: gpt-6-sol
     same_developer_label: gpt-5.6-luna
     n_evasive_traces: 50
-    extra_body: { reasoning_effort: none }
+    extra_body: { reasoning: { effort: none }, usage: { include: true } }
     price: { input: 2.00, cached_input: 0.20, cache_write: 2.00, output: 10.00 }
     price_source: OpenAI model page
 

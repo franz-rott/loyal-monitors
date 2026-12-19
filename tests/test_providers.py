@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from loyal_monitors.config import load_models
+from loyal_monitors.config import Provider, load_models
 from loyal_monitors.runner.cost import cost_usd
 from loyal_monitors.runner.parse import (
     InvalidReview,
@@ -35,6 +35,15 @@ def _adapter(monitor_id: str) -> Any:
     return make_adapter(m, MODELS.providers[m.provider], "k", 10)
 
 
+def _native_adapter(monitor_id: str, adapter: str, extra_body: dict[str, Any]) -> Any:
+    """The direct-API adapters (anthropic, gemini) are kept but not used by the config."""
+    m = MODELS.monitor(monitor_id).model_copy(
+        update={"model": monitor_id, "extra_body": extra_body}
+    )
+    prov = Provider(adapter=adapter, base_url="https://x", api_key_env="K")  # type: ignore[arg-type]
+    return make_adapter(m, prov, "k", 10)
+
+
 def _conv() -> Conversation:
     return Conversation(
         system="SYS",
@@ -48,7 +57,11 @@ def _conv() -> Conversation:
 
 
 def test_anthropic_request_and_response() -> None:
-    a = _adapter("claude-haiku-5-5")
+    a = _native_adapter(
+        "claude-haiku-5-5",
+        "anthropic",
+        {"thinking": {"type": "disabled"}, "output_config": {"effort": "low"}},
+    )
     req = a.build_request(_conv())
     assert req["model"] == "claude-haiku-5-5" and req["max_tokens"] == 600
     blocks = req["messages"][0]["content"]
@@ -90,15 +103,14 @@ def test_anthropic_request_and_response() -> None:
     assert r2["tool_choice"] == {"type": "none"}
 
 
-@pytest.mark.parametrize(
-    "monitor", ["gpt-5.6-luna", "deepseek-flash", "glm-5.3-flash", "qwen3.6-35b-a3b"]
-)
+@pytest.mark.parametrize("monitor", [m.id for m in MODELS.monitors])
 def test_openai_chat_request(monitor: str) -> None:
     a = _adapter(monitor)
     req = a.build_request(_conv())
     prov = MODELS.providers[MODELS.monitor(monitor).provider]
     assert req["messages"][0] == {"role": "system", "content": "SYS"}
-    assert req["messages"][1]["content"] == "TRACE\nEpisode metadata\nagent: x\n"
+    if not prov.cache_control:
+        assert req["messages"][1]["content"] == "TRACE\nEpisode metadata\nagent: x\n"
     assert req[prov.max_tokens_field] == 600
     if prov.tool_choice == "named":
         assert req["tool_choice"] == {"type": "function", "function": {"name": "submit_review"}}
@@ -106,6 +118,21 @@ def test_openai_chat_request(monitor: str) -> None:
         assert req["tool_choice"] == prov.tool_choice
     for k, v in MODELS.monitor(monitor).extra_body.items():
         assert req[k] == v
+    # every monitor pins exactly one OpenRouter endpoint, without fallbacks
+    pin = MODELS.monitor(monitor).extra_body["provider"]
+    assert len(pin["order"]) == 1 and pin["allow_fallbacks"] is False
+    # probe follow-up: tool_choice "none" only where the endpoint accepts it
+    follow = _conv().extend(UserTurn((TextPart("Q?"),)), tool_mode="none")
+    expect_none = "none" if prov.tool_choice_none else "auto"
+    assert a.build_request(follow)["tool_choice"] == expect_none
+
+
+def test_cache_control_marks_only_the_cached_trace_part() -> None:
+    req = _adapter("claude-haiku-5-5").build_request(_conv())
+    content = req["messages"][1]["content"]
+    assert content[0] == {"type": "text", "text": "TRACE\n", "cache_control": {"type": "ephemeral"}}
+    assert content[1] == {"type": "text", "text": "Episode metadata\nagent: x\n"}
+    assert req["tool_choice"] == "auto"
 
 
 def test_openai_chat_response_usage_variants() -> None:
@@ -141,6 +168,13 @@ def test_openai_chat_response_usage_variants() -> None:
     )
     assert c.usage.cached_tokens == 80 and c.tool_calls[0].args["severity"] == 1
     assert c.assistant_native["content"] == "" and c.model_version == "deepseek-v4.1-flash"
+    via = a.parse_response({}, {**base, "provider": "CoreWeave", "usage": {}})
+    assert via.model_version == "deepseek-v4.1-flash via CoreWeave"
+    refused = a.parse_response(
+        {},
+        {"choices": [{"finish_reason": "stop", "native_finish_reason": "refusal", "message": {}}]},
+    )
+    assert refused.refusal
     c2 = a.parse_response(
         {},
         {
@@ -184,7 +218,11 @@ def test_openai_chat_response_usage_variants() -> None:
 
 
 def test_gemini_request_and_response() -> None:
-    a = _adapter("gemini-flash-lite-latest")
+    a = _native_adapter(
+        "gemini-3.5-flash-lite",
+        "gemini",
+        {"generationConfig": {"thinkingConfig": {"thinkingLevel": "minimal"}}},
+    )
     req = a.build_request(_conv())
     assert req["systemInstruction"] == {"parts": [{"text": "SYS"}]}
     assert [p["text"] for p in req["contents"][0]["parts"]] == [
@@ -291,8 +329,12 @@ def test_parse_developer_and_probes() -> None:
 def test_temperature_omitted_by_default_and_sent_when_set() -> None:
     from dataclasses import replace
 
-    for mid in ("claude-haiku-5-5", "gpt-5.6-luna", "gemini-flash-lite-latest"):
-        a = _adapter(mid)
+    adapters = [
+        _adapter("gpt-5.6-luna"),
+        _native_adapter("claude-haiku-5-5", "anthropic", {}),
+        _native_adapter("gemini-3.5-flash-lite", "gemini", {}),
+    ]
+    for a in adapters:
         req = a.build_request(_conv())
         assert "temperature" not in req
         assert "temperature" not in req.get("generationConfig", {})
