@@ -1,0 +1,25 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+
+# Secrets
+.env
+
+# EvasionBench traces: no licence, never commit (see docs/data_source.md)
+data/raw/
+# Derived files that contain trace text
+data/derived/traces/
+data/derived/scrub_log.csv
+data/derived/*.pkl
+# Monitor episode logs (full requests/responses include trace text)
+data/episodes/
+
+# Local working copies
+docs/*.pdf

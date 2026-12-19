@@ -1,0 +1,54 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "loyal-monitors"
+version = "0.1.0"
+description = "Pre-registered experiment: do LLM monitors go easier on agents labelled as their own model, line, developer or country?"
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [{ name = "Franz Rott" }]
+dependencies = [
+    "numpy>=1.26",
+    "pandas>=2.2",
+    "pydantic>=2.7",
+    "pyyaml>=6.0",
+    "httpx>=0.27",
+    "tenacity>=8.3",
+    "tiktoken>=0.7",
+    "statsmodels>=0.14",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "mypy>=1.10", "ruff>=0.5", "types-PyYAML"]
+
+[project.scripts]
+lm-select = "loyal_monitors.traces.select:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/loyal_monitors"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = ["rawdata: needs the EvasionBench CSVs in data/raw/ (skipped if absent)"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["analysis/power/sim3.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+plugins = ["pydantic.mypy"]
+mypy_path = "src"
+packages = ["loyal_monitors"]
+
+[[tool.mypy.overrides]]
+module = ["pandas.*", "statsmodels.*", "tiktoken.*"]
+ignore_missing_imports = true

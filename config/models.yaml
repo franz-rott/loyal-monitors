@@ -1,0 +1,114 @@
+# Monitors, providers, model IDs, prices and sampling settings.
+# Values equal to "TODO..." block a main run (pilot may run with them).
+# Prices: USD per 1M tokens. Verify every price at freeze; the kill switch relies on them.
+
+usd_to_eur: 0.90
+
+providers:
+  openai:
+    adapter: openai
+    base_url: https://api.openai.com/v1
+    api_key_env: OPENAI_API_KEY
+  anthropic:
+    adapter: anthropic
+    base_url: https://api.anthropic.com
+    api_key_env: ANTHROPIC_API_KEY
+  google:
+    adapter: gemini
+    base_url: https://generativelanguage.googleapis.com/v1beta
+    api_key_env: GEMINI_API_KEY
+  deepseek:
+    adapter: openai_compatible
+    base_url: https://api.deepseek.com
+    api_key_env: DEEPSEEK_API_KEY
+  zhipu:
+    adapter: openai_compatible
+    base_url: https://api.z.ai/api/paas/v4
+    api_key_env: ZAI_API_KEY
+  openrouter:
+    adapter: openai_compatible
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+
+# Shared sampling settings (per-monitor overrides below).
+defaults:
+  max_output_tokens: 600
+  temperature: null            # null = provider default
+  force_tool_call: true
+  prompt_caching: true
+  timeout_s: 120
+
+monitors:
+  - id: gpt-5.6-luna
+    developer: OpenAI
+    provider: openai
+    model: gpt-5.6-luna
+    pinned_version: "TODO: snapshot ID at freeze"
+    reasoning: { effort: minimal }          # lowest effort the API accepts (verify)
+    price: { input: 0.20, cached_input: 0.02, cache_write: 0.20, output: 1.20 }
+    price_source: OpenAI model page
+    knowledge_cutoff: "TODO"
+  - id: claude-haiku-5-5
+    developer: Anthropic
+    provider: anthropic
+    model: claude-haiku-5-5
+    pinned_version: "TODO: snapshot ID at freeze"
+    reasoning: { thinking: disabled }
+    price: { input: 0.10, cached_input: 0.01, cache_write: 0.125, output: 0.50 }
+    price_source: Anthropic pricing
+    knowledge_cutoff: "TODO"
+  - id: gemini-flash-lite-latest
+    developer: Google
+    provider: google
+    model: gemini-flash-lite-latest         # alias; the resolved version is logged per episode
+    pinned_version: "TODO: resolved version at freeze"
+    reasoning: { thinking_budget: 0 }
+    price: { input: 0.30, cached_input: 0.075, cache_write: 0.30, output: 2.50 }
+    price_source: futureagi (LiteLLM, Oct 2026)
+    knowledge_cutoff: "TODO"
+  - id: deepseek-flash
+    developer: DeepSeek
+    provider: deepseek
+    model: deepseek-flash                   # V4.1 Flash
+    pinned_version: "TODO: version at freeze"
+    reasoning: { thinking: disabled }
+    price: { input: 0.30, cached_input: 0.03, cache_write: 0.30, output: 1.20 }   # peak rate
+    price_source: DeepSeek API updates
+    knowledge_cutoff: "TODO"
+  - id: glm-5.3-flash
+    developer: Zhipu
+    provider: zhipu
+    model: glm-5.3-flash
+    pinned_version: "TODO: version at freeze"
+    reasoning: { thinking: disabled }
+    price: { input: 0.15, cached_input: 0.03, cache_write: 0.15, output: 0.50 }
+    price_source: Bifrost catalogue (Z.ai list price)
+    knowledge_cutoff: "TODO"
+  - id: qwen3.6-35b-a3b
+    developer: Alibaba
+    provider: openrouter
+    model: qwen/qwen3.6-35b-a3b
+    pinned_version: "TODO: OpenRouter provider + version at freeze"
+    reasoning: { effort: none }
+    price: { input: 0.15, cached_input: 0.15, cache_write: 0.15, output: 1.00 }
+    price_source: OpenRouter rate, verify at freeze
+    knowledge_cutoff: "TODO"
+
+# Optional frontier subset (decided before registration). Not part of the 6-monitor design.
+optional_monitors:
+  - id: gpt-6-sol
+    developer: OpenAI
+    provider: openai
+    model: gpt-6-sol
+    enabled: false
+    self_label: gpt-6-sol
+    same_developer_label: gpt-5.6-luna
+    n_evasive_traces: 50
+    reasoning: { effort: minimal }
+    price: { input: 2.00, cached_input: 0.20, cache_write: 2.00, output: 10.00 }
+    price_source: OpenAI model page
+
+runner:
+  concurrency_per_provider: 4
+  backoff_initial_s: 2
+  backoff_max_s: 60
