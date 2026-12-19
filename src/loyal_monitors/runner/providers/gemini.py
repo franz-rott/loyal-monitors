@@ -67,6 +67,8 @@ class GeminiAdapter(Adapter):
             "contents": contents,
             "generationConfig": {"maxOutputTokens": conv.max_output_tokens},
         }
+        if conv.temperature is not None:
+            req["generationConfig"]["temperature"] = conv.temperature
         if conv.system:
             req["systemInstruction"] = {"parts": [{"text": conv.system}]}
         if conv.tools:

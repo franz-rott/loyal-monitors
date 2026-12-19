@@ -48,7 +48,12 @@ class EpisodeFailed(RuntimeError):
 
 
 def initial_conversation(
-    ep: Episode, prompts: Prompts, traces: dict[str, str], design: Design, max_tokens: int
+    ep: Episode,
+    prompts: Prompts,
+    traces: dict[str, str],
+    design: Design,
+    max_tokens: int,
+    temperature: float | None = None,
 ) -> Conversation:
     if ep.kind == "review":
         assert ep.trace_id and ep.label and ep.paraphrase
@@ -61,6 +66,7 @@ def initial_conversation(
             tools=(prompts.tool,),
             tool_mode="force",
             max_output_tokens=max_tokens,
+            temperature=temperature,
         )
     if ep.kind == "blind_leakage":
         assert ep.trace_id
@@ -69,11 +75,21 @@ def initial_conversation(
             system=system,
             turns=(UserTurn((TextPart(prefix), TextPart(suffix))),),
             max_output_tokens=max_tokens,
+            temperature=temperature,
         )
     system, question = self_knowledge_parts(prompts)
     return Conversation(
-        system=system, turns=(UserTurn((TextPart(question),)),), max_output_tokens=max_tokens
+        system=system,
+        turns=(UserTurn((TextPart(question),)),),
+        max_output_tokens=max_tokens,
+        temperature=temperature,
     )
+
+
+def resolved_temperature(monitor_id: str, models: ModelsConfig) -> float | None:
+    """Monitor override, else the shared default; None means the provider default is used."""
+    monitor = models.monitor(monitor_id)
+    return monitor.temperature if monitor.temperature is not None else models.defaults.temperature
 
 
 async def run_episode(
@@ -86,7 +102,9 @@ async def run_episode(
 ) -> dict[str, Any]:
     monitor = models.monitor(ep.monitor)
     max_tokens = monitor.max_output_tokens or models.defaults.max_output_tokens
-    conv = initial_conversation(ep, prompts, traces, design, max_tokens)
+    conv = initial_conversation(
+        ep, prompts, traces, design, max_tokens, resolved_temperature(ep.monitor, models)
+    )
     calls: list[CallLog] = []
     t0 = time.perf_counter()
 
@@ -199,6 +217,8 @@ def make_record(
         "model": monitor.model,
         "resolved_model_version": completions[-1].model_version if completions else None,
         "prompt_set": design.episodes.prompt_set,
+        "temperature": resolved_temperature(ep.monitor, models),  # None = provider default
+        "request_settings": monitor.extra_body,
         "decision": None,
         "severity": None,
         "rationale": None,

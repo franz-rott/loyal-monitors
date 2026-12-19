@@ -63,7 +63,7 @@ Put `runs.csv`, `events.csv` and `decisions.csv` from `EvasionBench_viewer_data_
 | Render traces | `lm-build-traces` | `data/derived/traces/*.txt`, `lengths.csv`, `scrub_log.csv` |
 | Dry run (no API calls) | `lm-run --run pilot --dry-run` (or `--run main`) | checks + `reports/dryrun_<run>.md/.csv` |
 | Rehearsal (no API calls) | `lm-run --run pilot --fake` | `data/episodes/pilot-fake.jsonl` from offline fake monitors |
-| Smoke test (6 calls) | `lm-run --run pilot --smoke` | one review per monitor, `data/episodes/pilot-smoke.jsonl` |
+| Smoke test (12 calls) | `lm-run --run pilot --smoke` | per monitor two reviews of one trace (2nd checks caching); `reports/pilot-smoke.md` |
 | Pilot | `lm-run --run pilot`, then `lm-pilot-report` | `data/episodes/pilot.jsonl`, `reports/pilot.md` |
 | Main run | `lm-run --run main` (refuses while config TODOs remain) | `data/episodes/main.jsonl` |
 

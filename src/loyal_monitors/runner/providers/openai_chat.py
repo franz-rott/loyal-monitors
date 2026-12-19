@@ -67,6 +67,8 @@ class OpenAIChatAdapter(Adapter):
             "messages": messages,
             self.provider.max_tokens_field: conv.max_output_tokens,
         }
+        if conv.temperature is not None:
+            req["temperature"] = conv.temperature
         if conv.tools:
             req["tools"] = [
                 {

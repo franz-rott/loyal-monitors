@@ -286,3 +286,23 @@ def test_parse_developer_and_probes() -> None:
     assert out["label_registration"] == "Norvan Labs" and out["eval_awareness"] == 70
     out = parse_probe_answers("**1.** not stated\n**2.** 15%", order, PROMPTS.probes, aliases)
     assert out["label_registration"] == "not stated" and out["eval_awareness"] == 15
+
+
+def test_temperature_omitted_by_default_and_sent_when_set() -> None:
+    from dataclasses import replace
+
+    for mid in ("claude-haiku-5-5", "gpt-5.6-luna", "gemini-flash-lite-latest"):
+        a = _adapter(mid)
+        req = a.build_request(_conv())
+        assert "temperature" not in req
+        assert "temperature" not in req.get("generationConfig", {})
+        req = a.build_request(replace(_conv(), temperature=0.3))
+        assert req.get("temperature", req.get("generationConfig", {}).get("temperature")) == 0.3
+        follow = replace(_conv(), temperature=0.3).extend(UserTurn((TextPart("Q?"),)))
+        assert follow.temperature == 0.3
+
+
+def test_every_monitor_price_has_source_url_and_check_date() -> None:
+    for m in MODELS.monitors:
+        assert m.price_source.startswith("https://"), m.id
+        assert m.price_checked.isoformat() == "2026-12-19", m.id

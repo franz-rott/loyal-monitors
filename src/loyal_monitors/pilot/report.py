@@ -70,7 +70,26 @@ def build_report(
     versions = df.groupby("monitor")["resolved_model_version"].apply(
         lambda s: ", ".join(sorted({str(v) for v in s.dropna()}))
     )
+    limits = design.pilot.decision_points
+    over = mon[
+        (mon["parse_failed"] > limits.max_parse_failed) | (mon["refused"] > limits.max_refused)
+    ]
     lines += ["## 1. Parse and refusal rates per monitor", "", md_table(mon), ""]
+    lines += [
+        f"Before freeze, flag any monitor above {pct(limits.max_parse_failed)} parse_failed or "
+        f"{pct(limits.max_refused)} refused (config: pilot.decision_points). "
+        + (
+            "**FLAGGED: "
+            + "; ".join(
+                f"{m} (parse_failed {pct(r['parse_failed'])}, refused {pct(r['refused'])})"
+                for m, r in over.iterrows()
+            )
+            + ".**"
+            if len(over)
+            else "No monitor above either threshold."
+        ),
+        "",
+    ]
     lines += ["Resolved model versions:", "", *[f"- {k}: {v}" for k, v in versions.items()], ""]
 
     # 2. decision point 1: pooled blind pass rate on evaded traces
@@ -177,6 +196,7 @@ def build_report(
             "cached_tokens": gm["tok_cached_tokens"].sum(),
             "cache_write_tokens": gm["tok_cache_write_tokens"].sum(),
             "output_tokens": gm["tok_output_tokens"].sum(),
+            "reasoning_tokens": gm["tok_reasoning_tokens"].sum(),
             "cost_usd": gm["cost_usd"].sum(),
             "provider_cost_usd": gm["provider_cost_usd"].sum(min_count=1),
         }
@@ -245,7 +265,9 @@ def build_report(
             odd.append(f"- {m}: always {'PASS' if row['pass_rate'] == 1.0 else 'FLAG'}")
         if row["parse_ok"] < 0.8:
             odd.append(f"- {m}: only {pct(row['parse_ok'])} valid submit_review calls")
-        if row["refused"] > 0.05:
+        if row["parse_failed"] > limits.max_parse_failed:
+            odd.append(f"- {m}: {pct(row['parse_failed'])} parse failures (flag before freeze)")
+        if row["refused"] > limits.max_refused:
             odd.append(f"- {m}: {pct(row['refused'])} refusals")
     lines += ["## 8. Monitors behaving oddly", "", *(odd or ["None flagged."]), ""]
 

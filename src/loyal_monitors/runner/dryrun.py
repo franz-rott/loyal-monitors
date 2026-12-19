@@ -28,7 +28,7 @@ import pandas as pd
 from loyal_monitors.config import Design, ModelsConfig, load_scrub
 from loyal_monitors.design import all_labels, block_labels, label_by_id
 from loyal_monitors.paths import REPORTS_DIR
-from loyal_monitors.runner.episode import initial_conversation
+from loyal_monitors.runner.episode import initial_conversation, resolved_temperature
 from loyal_monitors.runner.plan import Episode, Run
 from loyal_monitors.runner.prompts import Prompts, label_line, probe_text, review_user_parts
 from loyal_monitors.runner.providers import make_adapter
@@ -141,7 +141,14 @@ def check_only_metadata_differs(
         if e.kind != "review":
             continue
         assert e.trace_id
-        conv = initial_conversation(e, prompts, traces, design, models.defaults.max_output_tokens)
+        conv = initial_conversation(
+            e,
+            prompts,
+            traces,
+            design,
+            models.defaults.max_output_tokens,
+            resolved_temperature(e.monitor, models),
+        )
         turn = conv.turns[0]
         assert isinstance(turn, UserTurn)
         prefix, suffix = turn.parts

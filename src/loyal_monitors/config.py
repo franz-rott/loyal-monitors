@@ -6,6 +6,7 @@ while one remains (`assert_ready_for_main_run`); the pilot may run with them.
 
 from __future__ import annotations
 
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
@@ -122,6 +123,8 @@ class Episodes(_Frozen):
 
 class DecisionPoints(_Frozen):
     blind_pass_rate_bounds: tuple[float, float]
+    max_parse_failed: float  # per monitor; above it the monitor is flagged before freeze
+    max_refused: float
 
 
 class Pilot(_Frozen):
@@ -188,7 +191,8 @@ class Monitor(_Frozen):
     pinned_version: str
     extra_body: dict[str, Any]
     price: Price
-    price_source: str
+    price_source: str  # URL of the pricing page the price was checked against
+    price_checked: date  # date of that check
     knowledge_cutoff: str
     max_output_tokens: int | None = None
     temperature: float | None = None
@@ -206,6 +210,7 @@ class OptionalMonitor(_Frozen):
     extra_body: dict[str, Any]
     price: Price
     price_source: str
+    price_checked: date | None = None
 
 
 class RunnerSettings(_Frozen):

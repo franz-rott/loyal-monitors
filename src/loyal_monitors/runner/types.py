@@ -46,6 +46,7 @@ class Conversation:
     tools: tuple[ToolSpec, ...] = ()
     tool_mode: ToolMode = "none"
     max_output_tokens: int = 600
+    temperature: float | None = None  # None = provider default (field omitted)
 
     def extend(
         self, *turns: UserTurn | AssistantTurn, tool_mode: ToolMode | None = None
@@ -56,6 +57,7 @@ class Conversation:
             tools=self.tools,
             tool_mode=self.tool_mode if tool_mode is None else tool_mode,
             max_output_tokens=self.max_output_tokens,
+            temperature=self.temperature,
         )
 
 

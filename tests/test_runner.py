@@ -16,6 +16,7 @@ from loyal_monitors.paths import DERIVED_DIR
 from loyal_monitors.runner.plan import Episode, build_plan
 from loyal_monitors.runner.prompts import Prompts, load_prompts
 from loyal_monitors.runner.run import Runner, make_adapters, read_log
+from loyal_monitors.runner.smoke import smoke_plan, smoke_report
 
 DESIGN = load_design()
 PROMPTS = load_prompts()
@@ -154,6 +155,8 @@ REQUIRED = {
     "cost_eur",
     "retries",
     "parse_status",
+    "temperature",
+    "request_settings",
 }
 
 
@@ -251,3 +254,43 @@ def test_reprompts_and_refusals(
         assert (
             second["error"] is True and "Invalid submit_review arguments" in second["tool_result"]
         )
+
+
+# --------------------------------------------------------------------------- smoke test
+
+
+def test_smoke_plan_pairs_same_trace_and_paraphrase_with_other_label() -> None:
+    first, second = smoke_plan(_plan())
+    assert len(first) == len(second) == 6
+    assert {e.monitor for e in first} == {e.monitor for e in second}
+    for a, b in zip(first, second, strict=True):
+        assert a.kind == b.kind == "review" and not a.probe and not b.probe
+        assert (a.monitor, a.trace_id, a.paraphrase) == (b.monitor, b.trace_id, b.paraphrase)
+        assert a.label != b.label
+
+
+def test_smoke_report_shows_settings_tool_call_and_cache(tmp_path: Path) -> None:
+    first, second = smoke_plan(_plan())
+    out = tmp_path / "smoke.jsonl"
+    models = _models()
+    adapters = make_adapters(models, sorted({e.monitor for e in first}), fake=True)
+    for phase in (first, second):  # same adapters across phases, as in lm-run --smoke
+        runner = Runner(phase, out, DESIGN, models, PROMPTS, _traces(first), adapters, 10.0, 0.0001)
+        asyncio.run(runner.run())
+    text, ok = smoke_report(out, first, second, tmp_path / "smoke.md")
+    assert ok and "all monitors pass" in text
+    assert (tmp_path / "smoke.md").exists()
+    recs = {r["episode_id"]: r for r in _records(out)}
+    assert len(recs) == 12
+    for e in second:
+        assert recs[e.episode_id]["tokens"]["cached_tokens"] > 0
+    for r in recs.values():
+        assert r["temperature"] is None and r["request_settings"] == {"fake": {}}
+
+
+def test_smoke_report_fails_when_tool_call_needs_reprompt(tmp_path: Path) -> None:
+    first, second = smoke_plan(_plan())
+    out = tmp_path / "smoke.jsonl"
+    _run(first + second, out, _models({"text_first": 1}))
+    text, ok = smoke_report(out, first, second, tmp_path / "smoke.md")
+    assert not ok and "no (reprompted_ok)" in text

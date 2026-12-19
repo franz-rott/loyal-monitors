@@ -76,6 +76,8 @@ class AnthropicAdapter(Adapter):
         }
         if conv.system:
             req["system"] = conv.system
+        if conv.temperature is not None:
+            req["temperature"] = conv.temperature
         if conv.tools:
             req["tools"] = [
                 {"name": t.name, "description": t.description, "input_schema": t.parameters}

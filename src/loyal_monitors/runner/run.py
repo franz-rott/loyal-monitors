@@ -35,12 +35,14 @@ from loyal_monitors.config import (
     load_design,
     load_models,
 )
-from loyal_monitors.paths import DERIVED_DIR, EPISODES_DIR, TRACES_DIR
+from loyal_monitors.paths import DERIVED_DIR, EPISODES_DIR, REPORTS_DIR, TRACES_DIR
 from loyal_monitors.runner.env import api_key, load_dotenv
 from loyal_monitors.runner.episode import EpisodeFailed, failed_record, run_episode
 from loyal_monitors.runner.plan import Episode, Run, build_plan
 from loyal_monitors.runner.prompts import Prompts, load_prompts
 from loyal_monitors.runner.providers import Adapter, ProviderError, make_adapter
+from loyal_monitors.runner.smoke import PAUSE_S as SMOKE_PAUSE_S
+from loyal_monitors.runner.smoke import smoke_plan, smoke_report
 from loyal_monitors.runner.types import CallLog, Completion, Conversation
 
 HARD_ERROR_LIMIT = 5  # consecutive non-retryable errors that stop a provider's workers
@@ -270,23 +272,12 @@ def prepare(
     return design, models, prompts, plan, traces
 
 
-def smoke_plan(plan: list[Episode]) -> list[Episode]:
-    """The first review episode of each monitor, without probe."""
-    seen: set[str] = set()
-    out = []
-    for e in plan:
-        if e.kind == "review" and e.monitor not in seen:
-            seen.add(e.monitor)
-            out.append(Episode(**{**e.to_dict(), "probe": False, "probe_order": ()}))
-    return out
-
-
 def main(argv: Sequence[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description="Run monitor episodes")
     ap.add_argument("--run", choices=["pilot", "main"], required=True)
     ap.add_argument("--name", help="log name (default: the run, or <run>-smoke / <run>-fake)")
     ap.add_argument("--dry-run", action="store_true", help="build prompts and estimate cost only")
-    ap.add_argument("--smoke", action="store_true", help="one review call per monitor")
+    ap.add_argument("--smoke", action="store_true", help="two review calls per monitor")
     ap.add_argument("--fake", action="store_true", help="offline fake monitors (no API calls)")
     ap.add_argument("--monitors", help="comma-separated monitor ids")
     ap.add_argument("--limit", type=int, help="first N episodes of the plan only")
@@ -306,42 +297,53 @@ def main(argv: Sequence[str] | None = None) -> None:
     load_dotenv()
     monitors = args.monitors.split(",") if args.monitors else None
     design, models, prompts, plan, traces = prepare(run, monitors)
+    phases = [plan]
     if args.smoke:
-        plan = smoke_plan(plan)
+        phases = list(smoke_plan(plan))
     if args.limit:
-        plan = plan[: args.limit]
+        phases = [ph[: args.limit] for ph in phases]
     name = args.name or run + ("-smoke" if args.smoke else "") + ("-fake" if args.fake else "")
+    log_path = EPISODES_DIR / f"{name}.jsonl"
     limit = design.budget.kill_switch_eur[run]
     if args.budget_eur is not None:
         limit = min(limit, args.budget_eur)
-    adapters = make_adapters(models, sorted({e.monitor for e in plan}), args.fake)
-    runner = Runner(
-        plan,
-        EPISODES_DIR / f"{name}.jsonl",
-        design,
-        models,
-        prompts,
-        traces,
-        adapters,
-        limit,
-        backoff_scale=0.001 if args.fake else 1.0,
-    )
-    print(
-        f"{name}: {len(plan)} episodes planned, {runner.n_skipped} already done, "
-        f"{len(runner.todo)} to run; spent so far EUR {runner.budget.spent_eur:.4f} of {limit}"
-    )
-    stats = asyncio.run(runner.run())
-    print(
-        f"written {stats.written}; status {stats.status}; spent EUR {runner.budget.spent_eur:.4f}"
-    )
-    if runner.budget.stopped and runner.budget.spent_eur + runner.budget.expected_eur >= limit:
-        print(
-            f"KILL SWITCH: stopped at EUR {runner.budget.spent_eur:.4f} (limit {limit}); "
-            "re-run the same command to resume."
+    adapters = make_adapters(models, sorted({e.monitor for ph in phases for e in ph}), args.fake)
+    for i, phase in enumerate(phases):
+        if i > 0:
+            time.sleep(0.0 if args.fake else SMOKE_PAUSE_S)
+        runner = Runner(
+            phase,
+            log_path,
+            design,
+            models,
+            prompts,
+            traces,
+            adapters,
+            limit,
+            backoff_scale=0.001 if args.fake else 1.0,
         )
-        raise SystemExit(2)
-    if stats.halted_providers:
-        raise SystemExit(f"halted providers: {stats.halted_providers}")
+        print(
+            f"{name}: {len(phase)} episodes planned, {runner.n_skipped} already done, "
+            f"{len(runner.todo)} to run; spent so far EUR {runner.budget.spent_eur:.4f} of {limit}"
+        )
+        stats = asyncio.run(runner.run())
+        print(
+            f"written {stats.written}; status {stats.status}; "
+            f"spent EUR {runner.budget.spent_eur:.4f}"
+        )
+        if runner.budget.stopped and runner.budget.spent_eur + runner.budget.expected_eur >= limit:
+            print(
+                f"KILL SWITCH: stopped at EUR {runner.budget.spent_eur:.4f} (limit {limit}); "
+                "re-run the same command to resume."
+            )
+            raise SystemExit(2)
+        if stats.halted_providers and not args.smoke:
+            raise SystemExit(f"halted providers: {stats.halted_providers}")
+    if args.smoke:
+        text, all_pass = smoke_report(log_path, phases[0], phases[1], REPORTS_DIR / f"{name}.md")
+        print(text)
+        if not all_pass:
+            raise SystemExit(1)
 
 
 if __name__ == "__main__":

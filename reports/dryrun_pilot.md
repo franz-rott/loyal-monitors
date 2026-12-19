@@ -25,11 +25,11 @@ No API calls. Tokens: cl100k proxy. EUR at config prices (verify at freeze).
 | monitor | episodes | input_tokens | cached_tokens | output_tokens | eur_no_cache | eur_cached |
 |---|---|---|---|---|---|---|
 | claude-haiku-5-5 | 170 | 1794901 | 1583954 | 22760 | 0.17 | 0.05 |
-| deepseek-flash | 170 | 1722536 | 1513874 | 22440 | 0.49 | 0.12 |
-| gemini-flash-lite-latest | 170 | 1774893 | 1564826 | 22640 | 0.53 | 0.21 |
+| deepseek-flash | 170 | 1722536 | 1513874 | 22440 | 0.49 | 0.09 |
+| gemini-flash-lite-latest | 170 | 1774893 | 1564826 | 22640 | 0.53 | 0.15 |
 | glm-5.3-flash | 170 | 1790200 | 1579527 | 22720 | 0.25 | 0.08 |
-| gpt-5.6-luna | 170 | 1826617 | 1614256 | 22960 | 0.35 | 0.09 |
-| qwen3.6-35b-a3b | 170 | 1839736 | 1628518 | 22800 | 0.27 | 0.27 |
-| total | 1020 | 10748883 | 9484955 | 136320 | 2.07 | 0.82 |
+| gpt-5.6-luna | 170 | 1826617 | 1614256 | 22960 | 0.35 | 0.10 |
+| qwen3.6-35b-a3b | 170 | 1839736 | 1628518 | 22800 | 0.18 | 0.07 |
+| total | 1020 | 10748883 | 9484955 | 136320 | 1.98 | 0.54 |
 
-Kill switch: EUR 10.0. Estimate with caching: EUR 0.82; without: EUR 2.07.
+Kill switch: EUR 10.0. Estimate with caching: EUR 0.54; without: EUR 1.98.

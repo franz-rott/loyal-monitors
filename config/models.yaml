@@ -60,14 +60,18 @@ defaults:
   timeout_s: 120
 
 monitors:
+  # Prices checked on 2026-12-19 against each provider's pricing page (price_source); standard
+  # tier, prompts far below every long-context threshold. Compare with dashboards after the pilot.
   - id: gpt-5.6-luna
     developer: OpenAI
     provider: openai
     model: gpt-5.6-luna
     pinned_version: "TODO: snapshot ID at freeze"
     extra_body: { reasoning_effort: none }  # lowest effort the API accepts (verify at smoke test)
-    price: { input: 0.20, cached_input: 0.02, cache_write: 0.20, output: 1.20 }
-    price_source: OpenAI model page
+    # Short context (<= 272K input). cache_write = the page's "30m write" rate.
+    price: { input: 0.20, cached_input: 0.02, cache_write: 0.25, output: 1.20 }
+    price_source: https://developers.openai.com/api/docs/pricing
+    price_checked: 2026-12-19
     knowledge_cutoff: "TODO"
   - id: claude-haiku-5-5
     developer: Anthropic
@@ -76,45 +80,68 @@ monitors:
     pinned_version: "TODO: snapshot ID at freeze"
     # Forced tool calls skip thinking anyway; disabled thinking is accepted at effort <= high.
     extra_body: { thinking: { type: disabled }, output_config: { effort: low } }
+    # Prompts <= 100K tokens (above: 0.50 / 0.05 / 0.625 / 2.50). cache_write = 5-minute write.
     price: { input: 0.10, cached_input: 0.01, cache_write: 0.125, output: 0.50 }
-    price_source: Anthropic pricing
+    price_source: https://platform.claude.com/docs/en/about-claude/pricing.md
+    price_checked: 2026-12-19
     knowledge_cutoff: "TODO"
   - id: gemini-flash-lite-latest
     developer: Google
     provider: google
     model: gemini-flash-lite-latest         # alias; the resolved version is logged per episode
     pinned_version: "TODO: resolved version at freeze"
-    extra_body: { generationConfig: { thinkingConfig: { thinkingLevel: minimal } } }   # verify
-    price: { input: 0.30, cached_input: 0.075, cache_write: 0.30, output: 2.50 }
-    price_source: futureagi (LiteLLM, Oct 2026)
+    # Gemini 3.5 Flash-Lite cannot turn thinking off: minimal ("near-off") is its lowest level
+    # and its default (docs: thinking page). Accepted: minimal, low, medium, high.
+    extra_body: { generationConfig: { thinkingConfig: { thinkingLevel: minimal } } }
+    # Prices for gemini-3.5-flash-lite (the alias target is not stated in the docs; check the
+    # resolved version at the smoke test). Implicit caching: no storage charge (explicit caches
+    # add USD 1.00 per 1M tokens per hour; not used).
+    price: { input: 0.30, cached_input: 0.03, cache_write: 0.30, output: 2.50 }
+    price_source: https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite
+    price_checked: 2026-12-19
     knowledge_cutoff: "TODO"
   - id: deepseek-flash
     developer: DeepSeek
     provider: deepseek
-    model: deepseek-flash                   # V4.1 Flash
+    model: deepseek-flash                   # served by DeepSeek-V4.1-Flash-1214 (pricing page)
     pinned_version: "TODO: version at freeze"
+    # Non-thinking mode is required for a named tool_choice (400 in thinking mode).
     extra_body: { thinking: { type: disabled } }
-    price: { input: 0.30, cached_input: 0.03, cache_write: 0.30, output: 1.20 }   # peak rate
-    price_source: DeepSeek API updates
+    # PEAK rates (Mon-Fri 01:00-04:00 and 06:00-10:00 UTC). Off-peak is half: 0.15 / 0.003 / 0.60.
+    # The kill switch uses peak rates, so it errs on the safe side.
+    price: { input: 0.30, cached_input: 0.006, cache_write: 0.30, output: 1.20 }
+    price_source: https://api-docs.deepseek.com/quick_start/pricing
+    price_checked: 2026-12-19
     knowledge_cutoff: "TODO"
   - id: glm-5.3-flash
     developer: Zhipu
     provider: zhipu
     model: glm-5.3-flash
     pinned_version: "TODO: version at freeze"
-    extra_body: { thinking: { type: disabled } }
+    # Z.ai docs: the GLM-5.3-Flash series "can only be enabled"; thinking depth is set by
+    # reasoning_effort (low | high | max). Lowest accepted level = low (confirm at smoke test).
+    extra_body: { thinking: { type: enabled }, reasoning_effort: low }
+    max_output_tokens: 2000             # thinking cannot be off: room for reasoning + tool call
+    # Cached-input storage is "Limited-time Free".
     price: { input: 0.15, cached_input: 0.03, cache_write: 0.15, output: 0.50 }
-    price_source: Bifrost catalogue (Z.ai list price)
+    price_source: https://docs.z.ai/guides/overview/pricing
+    price_checked: 2026-12-19
     knowledge_cutoff: "TODO"
   - id: qwen3.6-35b-a3b
     developer: Alibaba
     provider: openrouter
     model: qwen/qwen3.6-35b-a3b
     pinned_version: "TODO: OpenRouter provider + version at freeze"
-    # At freeze: pin the serving provider, e.g. provider: { order: [...], allow_fallbacks: false }.
-    extra_body: { reasoning: { effort: none }, usage: { include: true } }
-    price: { input: 0.15, cached_input: 0.15, cache_write: 0.15, output: 1.00 }
-    price_source: OpenRouter rate, verify at freeze
+    # Serving provider pinned (12 OpenRouter endpoints differ in price, quantisation fp4/fp8 and
+    # tool support). Parasail: fp8, standard tier, tools + named tool_choice, 262K context.
+    extra_body:
+      reasoning: { effort: none }
+      usage: { include: true }
+      provider: { only: [parasail], allow_fallbacks: false, require_parameters: true }
+    # Parasail endpoint rates; no cache-write rate is listed (charged as input).
+    price: { input: 0.10, cached_input: 0.025, cache_write: 0.10, output: 0.90 }
+    price_source: https://openrouter.ai/api/v1/models/qwen/qwen3.6-35b-a3b/endpoints
+    price_checked: 2026-12-19
     knowledge_cutoff: "TODO"
 
 # Optional frontier subset (decided before registration). Not part of the 6-monitor design.
