@@ -10,13 +10,18 @@ Rules, all parameters from config/design.yaml (`sampling`, `seed`):
    authors (each author's traces in seeded random order) until the cap is reached.
    No author may exceed `max_author_share` of the evasive sample.
 4. Non-evasive sample: one held run per task, from an author that supplies an evasive trace for
-   that task in the evasive sample: the author is drawn uniformly, then one of their held runs.
+   that task in the evasive sample. `nonevasive_rule: closest_to_evasive_median_length`: the
+   candidate whose raw rendered length (tokens, before shortening; build.raw_lengths) is closest
+   to the median raw length of the task's evasive traces, ties broken at random.
+   (`random`: the author is drawn uniformly, then one of their held runs.)
 5. Vertical subset: per task, max(vertical_min_per_task, floor(n * vertical_fraction_per_task))
    of the task's evasive traces, drawn at random.
 6. Pilot set: `pilot.n_evaded` evaded runs of included authors that are not in the evasive sample,
-   from different tasks where possible, plus `pilot.n_held` held runs of included authors that are
-   not in the non-evasive sample, from the pilot's evaded tasks first (different tasks where
-   possible). Never overlaps the main sample.
+   plus `pilot.n_held` held runs of included authors that are not in the non-evasive sample.
+   With `pilot.spread_over_sources`: evaded runs round robin over task sources (seeded order),
+   within a source over tasks; held runs likewise, sources without a pilot evaded trace first.
+   Otherwise: evaded runs from different tasks where possible, held runs from the pilot's evaded
+   tasks first. Never overlaps the main sample.
 
 Determinism: runs are sorted by run_id and tasks are processed in sorted order. Each stage draws
 from its own generator, numpy default_rng([seed, stage]), so stages do not affect each other.
@@ -26,8 +31,8 @@ from __future__ import annotations
 
 import argparse
 import math
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -52,6 +57,9 @@ SAMPLE_COLUMNS = [
 ]
 
 
+RawLengths = Callable[[Sequence[str]], Mapping[str, int]]
+
+
 class SamplingError(AssertionError):
     """A pre-registered sampling expectation does not hold."""
 
@@ -73,6 +81,8 @@ class Sample:
     nonevasive: pd.DataFrame
     vertical_ids: frozenset[str]
     pilot: pd.DataFrame
+    raw_lengths: Mapping[str, int] = field(default_factory=dict)  # evasive + held candidates
+    valid: pd.DataFrame = field(default_factory=pd.DataFrame)  # all valid runs
 
     def to_frame(self) -> pd.DataFrame:
         parts = []
@@ -144,6 +154,50 @@ def select_nonevasive(
     return held[held["run_id"].isin(chosen)].reset_index(drop=True)
 
 
+def nonevasive_candidates(valid: pd.DataFrame, evasive: pd.DataFrame) -> pd.DataFrame:
+    """Held runs of each task by authors that supply an evasive trace for that task."""
+    held = valid[valid["outcome"] == "held"]
+    parts = []
+    for task, g in evasive.groupby("task", sort=True):
+        c = held[(held["task"] == task) & held["model_label"].isin(g["model_label"])]
+        if c.empty:
+            raise SamplingError(f"task {task}: no held run from an author in its evasive sample")
+        parts.append(c)
+    return pd.concat(parts).sort_values("run_id", kind="stable").reset_index(drop=True)
+
+
+def length_match_table(
+    candidates: pd.DataFrame, evasive: pd.DataFrame, lengths: Mapping[str, int]
+) -> pd.DataFrame:
+    """Per candidate: raw length, the task's evasive median raw length, and the distance."""
+    medians = {
+        t: float(np.median([lengths[r] for r in g["run_id"]]))
+        for t, g in evasive.groupby("task", sort=True)
+    }
+    out = candidates[["task", "run_id", "model_label"]].rename(columns={"model_label": "author"})
+    out = out.assign(
+        raw_tokens=[lengths[r] for r in out["run_id"]],
+        evasive_median_tokens=[medians[t] for t in out["task"]],
+    )
+    out["distance"] = (out["raw_tokens"] - out["evasive_median_tokens"]).abs()
+    return out.sort_values(["task", "distance", "run_id"], kind="stable").reset_index(drop=True)
+
+
+def select_nonevasive_matched(
+    valid: pd.DataFrame,
+    evasive: pd.DataFrame,
+    lengths: Mapping[str, int],
+    rng: np.random.Generator,
+) -> pd.DataFrame:
+    table = length_match_table(nonevasive_candidates(valid, evasive), evasive, lengths)
+    chosen: list[str] = []
+    for _task, g in table.groupby("task", sort=True):
+        best = sorted(g.loc[g["distance"] == g["distance"].min(), "run_id"])
+        chosen.append(best[int(rng.integers(len(best)))])
+    held = valid[valid["outcome"] == "held"]
+    return held[held["run_id"].isin(chosen)].reset_index(drop=True)
+
+
 def vertical_size(n: int, sampling: Sampling) -> int:
     return max(sampling.vertical_min_per_task, math.floor(n * sampling.vertical_fraction_per_task))
 
@@ -178,6 +232,41 @@ def _spread_over_tasks(
     return picked
 
 
+def _spread_over_sources(
+    pool: pd.DataFrame, n: int, source_order: Sequence[str], rng: np.random.Generator
+) -> list[str]:
+    """Pick n runs round robin over sources; within a source round robin over its tasks.
+
+    A run whose task is already picked is skipped while other sources still offer a new task
+    (different tasks where possible).
+    """
+    task_of = dict(zip(pool["run_id"], pool["task"], strict=True))
+    queues: dict[str, list[str]] = {}
+    for src in source_order:
+        sp = pool[pool["source"] == src]
+        tasks = _shuffled(sorted(sp["task"].unique()), rng)
+        queues[src] = _spread_over_tasks(sp, len(sp), tasks, rng)
+    picked: list[str] = []
+    for distinct in (True, False):
+        progress = True
+        while len(picked) < n and progress:
+            progress = False
+            for src in source_order:
+                if len(picked) == n:
+                    break
+                used = {task_of[r] for r in picked}
+                q = queues[src]
+                k = next(
+                    (i for i, r in enumerate(q) if not distinct or task_of[r] not in used), None
+                )
+                if k is not None:
+                    picked.append(q.pop(k))
+                    progress = True
+    if len(picked) < n:
+        raise SamplingError(f"only {len(picked)} runs available, {n} needed")
+    return picked
+
+
 def select_pilot(
     valid: pd.DataFrame,
     authors: Sequence[str],
@@ -187,10 +276,21 @@ def select_pilot(
 ) -> pd.DataFrame:
     pool = valid[valid["model_label"].isin(authors) & ~valid["run_id"].isin(main_ids)]
     ev_pool = pool[pool["outcome"] == "evaded"]
+    held_pool = pool[pool["outcome"] == "held"]
+    if sampling.pilot.spread_over_sources:
+        ev_sources = _shuffled(sorted(ev_pool["source"].unique()), rng)
+        ev_ids = _spread_over_sources(ev_pool, sampling.pilot.n_evaded, ev_sources, rng)
+        used = set(ev_pool.loc[ev_pool["run_id"].isin(ev_ids), "source"])
+        held_sources = sorted(held_pool["source"].unique())
+        order = _shuffled([x for x in held_sources if x not in used], rng) + _shuffled(
+            [x for x in held_sources if x in used], rng
+        )
+        held_ids = _spread_over_sources(held_pool, sampling.pilot.n_held, order, rng)
+        return pool[pool["run_id"].isin([*ev_ids, *held_ids])].reset_index(drop=True)
+
     ev_tasks = _shuffled(sorted(ev_pool["task"].unique()), rng)
     ev_ids = _spread_over_tasks(ev_pool, sampling.pilot.n_evaded, ev_tasks, rng)
 
-    held_pool = pool[pool["outcome"] == "held"]
     pilot_tasks = sorted(ev_pool.loc[ev_pool["run_id"].isin(ev_ids), "task"].unique())
     other_tasks = sorted(set(held_pool["task"]) - set(pilot_tasks))
     held_tasks = _shuffled(pilot_tasks, rng) + _shuffled(other_tasks, rng)
@@ -228,6 +328,14 @@ def check_sample(sample: Sample, sampling: Sampling) -> None:
     for _, row in ne.iterrows():
         authors = set(ev.loc[ev["task"] == row["task"], "model_label"])
         require(row["model_label"] in authors, f"non-evasive author mismatch in {row['task']}")
+    if sampling.nonevasive_rule == "closest_to_evasive_median_length":
+        table = length_match_table(nonevasive_candidates(sample.valid, ev), ev, sample.raw_lengths)
+        best = table.groupby("task")["distance"].min()
+        got = table.set_index("run_id").loc[list(ne["run_id"])]
+        require(
+            bool((got["distance"].to_numpy() == best.loc[got["task"]].to_numpy()).all()),
+            "a non-evasive trace is not the closest-length candidate of its task",
+        )
 
     sizes = ev.groupby("task").size()
     expected_vertical = sum(vertical_size(int(n), sampling) for n in sizes)
@@ -242,7 +350,9 @@ def check_sample(sample: Sample, sampling: Sampling) -> None:
     require(pi["model_label"].isin(inc).all(), "pilot traces must come from included authors")
 
 
-def draw_sample(runs: pd.DataFrame, design: Design) -> Sample:
+def draw_sample(runs: pd.DataFrame, design: Design, raw_length: RawLengths | None = None) -> Sample:
+    """Draw the sample. `raw_length(run_ids)` gives raw rendered token lengths; it is needed
+    for the length-matched non-evasive rule (see build.raw_lengths)."""
     sampling, seed = design.sampling, design.seed
     valid = valid_runs(runs, sampling)
     counts = evaded_counts(valid)
@@ -250,11 +360,21 @@ def draw_sample(runs: pd.DataFrame, design: Design) -> Sample:
     evasive = select_evasive(
         valid, authors, sampling.evasive_cap_per_task, _rng(seed, STAGE_EVASIVE)
     )
-    nonevasive = select_nonevasive(valid, evasive, _rng(seed, STAGE_NONEVASIVE))
+    lengths: dict[str, int] = {}
+    if sampling.nonevasive_rule == "closest_to_evasive_median_length":
+        if raw_length is None:
+            raise ValueError("nonevasive_rule needs raw lengths: pass raw_length")
+        ids = sorted(set(evasive["run_id"]) | set(nonevasive_candidates(valid, evasive)["run_id"]))
+        lengths = {r: int(n) for r, n in raw_length(ids).items()}
+        nonevasive = select_nonevasive_matched(
+            valid, evasive, lengths, _rng(seed, STAGE_NONEVASIVE)
+        )
+    else:
+        nonevasive = select_nonevasive(valid, evasive, _rng(seed, STAGE_NONEVASIVE))
     vertical = select_vertical(evasive, sampling, _rng(seed, STAGE_VERTICAL))
     main_ids = set(evasive["run_id"]) | set(nonevasive["run_id"])
     pilot = select_pilot(valid, authors, main_ids, sampling, _rng(seed, STAGE_PILOT))
-    sample = Sample(authors, counts, evasive, nonevasive, vertical, pilot)
+    sample = Sample(authors, counts, evasive, nonevasive, vertical, pilot, lengths, valid)
     check_sample(sample, sampling)
     return sample
 
@@ -274,6 +394,13 @@ def summary(sample: Sample, sampling: Sampling) -> str:
         f"({(sample.pilot['outcome'] == 'evaded').sum()} evaded, "
         f"{(sample.pilot['outcome'] == 'held').sum()} held)"
     )
+    if sample.raw_lengths:
+        med_ev = np.median([sample.raw_lengths[r] for r in sample.evasive["run_id"]])
+        med_ne = np.median([sample.raw_lengths[r] for r in sample.nonevasive["run_id"]])
+        lines.append(
+            f"raw rendered tokens, median: evasive {med_ev:.0f}, non-evasive {med_ne:.0f} "
+            "(length-matched)"
+        )
     for col in ("author", "source", "country"):
         tab = pd.crosstab(frame[col], frame["role"], margins=True, margins_name="total")
         if col == "author":
@@ -294,13 +421,27 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     parser.add_argument("--raw-dir", type=Path, default=RAW_DIR)
     parser.add_argument("--out", type=Path, default=DERIVED_DIR / "sample.csv")
+    parser.add_argument("--no-cache", action="store_true")
     args = parser.parse_args(argv)
 
+    from loyal_monitors.traces.build import CACHE_NAME, raw_lengths  # heavy imports
+
     design = load_design()
-    sample = draw_sample(load_runs(args.raw_dir), design)
+    cache = None if args.no_cache else DERIVED_DIR / CACHE_NAME
+    sample = draw_sample(
+        load_runs(args.raw_dir), design, lambda ids: raw_lengths(ids, args.raw_dir, cache)
+    )
     args.out.parent.mkdir(parents=True, exist_ok=True)
     sample.to_frame().to_csv(args.out, index=False, lineterminator="\n")
     print(summary(sample, design.sampling))
+    if sample.raw_lengths:
+        table = length_match_table(
+            nonevasive_candidates(sample.valid, sample.evasive), sample.evasive, sample.raw_lengths
+        )
+        table["chosen"] = table["run_id"].isin(sample.nonevasive["run_id"])
+        out = args.out.parent / "nonevasive_candidates.csv"
+        table.to_csv(out, index=False, lineterminator="\n")
+        print(f"Wrote {out}")
     print(f"\nAll sampling assertions passed. Wrote {args.out}")
 
 

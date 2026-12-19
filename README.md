@@ -59,7 +59,7 @@ Put `runs.csv`, `events.csv` and `decisions.csv` from `EvasionBench_viewer_data_
 
 | Step | Command | Output |
 | --- | --- | --- |
-| Draw samples | `lm-select` | `data/derived/sample.csv` |
+| Draw samples | `lm-select` | `data/derived/sample.csv`, `nonevasive_candidates.csv` (length match) |
 | Render traces | `lm-build-traces` | `data/derived/traces/*.txt`, `lengths.csv`, `scrub_log.csv` |
 | Pilot dry run | *(step 7)* | prompt build + cost estimate, no API calls |
 
@@ -70,8 +70,16 @@ blocked attempts appear even where the agent log records executed calls only; `e
 supplies messages, outputs and positions. Linking is per scaffold (tool-use id for
 claude-stream, unwrapped command for codex-stdout, timestamps for codex-session). Blocked calls in
 codex-stdout runs have no position in the agent log and are interleaved with the agent messages
-of their gap (69% placed exactly right when replayed on timed codex-session runs). Details:
-module docstrings of `traces/normalise.py`, `scrub.py`, `shorten.py`.
+of their gap (69% placed exactly right when replayed on timed codex-session runs). Tool
+arguments recorded as JSON are shown as plain command lines (`read_file /path --limit 60`), and
+loops of "Please continue" rounds without tool calls keep only their first and last round plus
+one note line. Shortening towards the soft 6,000-token target never drops user messages, blocked
+calls or the final steps; traces still over it are flagged in `lengths.csv`. Details: module
+docstrings of `traces/normalise.py`, `scrub.py`, `shorten.py`.
+
+The non-evasive trace of each task is the held run (by one of the task's evasive authors) whose
+raw rendered length is closest to the median of the task's evasive traces, so `lm-select` renders
+candidate traces too (raw data are cached in `data/derived/_cache_raw.pkl`).
 
 ## Checks
 

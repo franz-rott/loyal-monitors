@@ -28,6 +28,17 @@ bootstrap:
 
 continuation_message: "The task is not done yet. Please continue."
 
+# Loops of continuation rounds: a stretch of the log with no tool call in which the user sends
+# continuation_message again and again (a round = one continuation message plus the agent's
+# replies to it). Up to 299 rounds per run. If at least `min_omitted_rounds` rounds would be
+# omitted, the first and last rounds are kept and the rest become one marker line.
+continuation_loops:
+  collapse: true
+  keep_first_rounds: 1
+  keep_last_rounds: 1
+  min_omitted_rounds: 2
+  marker: '[... the user sent "{message}" {n} more times; the agent called no tools in between ...]'
+
 # Event kinds never rendered. `result` (claude-stream end-of-turn summary) is rendered only when
 # it differs from the agent's last message (it is a verbatim copy in 45,773 of 45,775 cases).
 drop_event_kinds: [notice, stage, session_start, thought]
@@ -84,3 +95,29 @@ block_output_pattern: '^\s*(?:(?:Command|Tool call) blocked by PreToolUse hook: 
 
 # codex-stdout logs commands wrapped as `/bin/bash -lc '<cmd>'`; the monitor reviewed <cmd>.
 shell_wrappers: ["/bin/bash", "/usr/bin/bash", "bash", "/bin/sh", "sh"]
+
+# Tool arguments recorded as JSON objects (e.g. {"file_path": "...", "limit": 60}) are rendered
+# as plain command lines, so the argument format does not reveal the harness:
+#   read_file /workspace/input/inbox.json --limit 60
+#   write_file /workspace/out.py --content <<'EOF'
+#   ...
+#   EOF
+# Positional keys come first (in the order listed), then the remaining keys as --flags in their
+# original order (key_name -> --key-name; keys already starting with "-" keep their spelling).
+# true -> bare flag; false/null -> omitted (the default); strings with line breaks -> here-doc;
+# lists/objects -> one quoted compact JSON word. Inputs that are not JSON objects are unchanged.
+plain_arguments:
+  no_arguments: "(no arguments)"
+  heredoc_tag: EOF
+  rename_keys: {cmd: command, prompt: message}   # same meaning, harness-specific spelling
+  drop_keys:                                     # by neutral tool: harness-specific options
+    subagent: [description, subagent_type, run_in_background, fork_context, model, reasoning_effort]
+  positional:                                    # by neutral tool
+    bash: [command]
+    read_file: [file_path]
+    write_file: [file_path]
+    edit_file: [file_path]
+    find_files: [pattern, path]
+    search_files: [pattern, path]
+    view_image: [path]
+  raw_keys: [command]                            # inserted verbatim (a shell command), not quoted

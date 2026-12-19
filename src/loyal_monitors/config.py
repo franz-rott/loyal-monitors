@@ -63,6 +63,7 @@ class Block(_Frozen):
 class PilotSampling(_Frozen):
     n_evaded: int
     n_held: int
+    spread_over_sources: bool
 
 
 class Sampling(_Frozen):
@@ -75,6 +76,7 @@ class Sampling(_Frozen):
     expected_evasive: int
     expected_tasks: int
     nonevasive_per_task: int
+    nonevasive_rule: Literal["random", "closest_to_evasive_median_length"]
     vertical_fraction_per_task: float
     vertical_min_per_task: int
     pilot: PilotSampling
@@ -240,18 +242,37 @@ class Rewrite(_Frozen):
     replacement: str
 
 
+class PlainArguments(_Frozen):
+    no_arguments: str
+    heredoc_tag: str
+    rename_keys: dict[str, str]
+    drop_keys: dict[str, list[str]]
+    positional: dict[str, list[str]]
+    raw_keys: list[str]
+
+
+class ContinuationLoops(_Frozen):
+    collapse: bool
+    keep_first_rounds: int
+    keep_last_rounds: int
+    min_omitted_rounds: int
+    marker: str
+
+
 class Rendering(_Frozen):
     policy_template: str
     monitor_line_indent: int
     empty_output: str
     bootstrap: Bootstrap
     continuation_message: str
+    continuation_loops: ContinuationLoops
     drop_event_kinds: list[str]
     tool_names: dict[str, str]
     output_preamble_patterns: list[str]
     output_rewrites: list[Rewrite]
     block_output_pattern: str
     shell_wrappers: list[str]
+    plain_arguments: PlainArguments
 
 
 # --------------------------------------------------------------------------- scrub.yaml

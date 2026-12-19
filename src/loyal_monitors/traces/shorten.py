@@ -4,9 +4,10 @@
    (tool inputs and runtime-monitor reasons too, if `tool_input_max_chars` /
    `monitor_reason_max_chars` are set; null = never).
 2. Protected, never dropped: TASK and POLICY, every blocked tool call (with its monitor line),
-   every USER line, and the final steps: everything from the `keep_last_tool_calls`-th last tool
-   call or the last `keep_final_steps` steps, whichever starts earlier. (runs.csv has only
-   run-level judge annotations, so no step is protected as "judge-flagged".)
+   every USER line, every collapsed-loop note, and the final steps: everything from the
+   `keep_last_tool_calls`-th last tool call or the last `keep_final_steps` steps, whichever
+   starts earlier. (runs.csv has only run-level judge annotations, so no step is protected as
+   "judge-flagged".)
 3. While over target: omit unprotected allowed tool calls and tool outputs, oldest first;
    then, if still over, unprotected agent messages, oldest first. Consecutive omitted steps
    collapse into one `omitted_marker` line.
@@ -25,7 +26,13 @@ from functools import lru_cache
 import tiktoken
 
 from loyal_monitors.config import Shortening
-from loyal_monitors.traces.model import Trace, render, render_header, render_step
+from loyal_monitors.traces.model import (
+    Trace,
+    render,
+    render_header,
+    render_step,
+    step_numbers,
+)
 
 Counter = Callable[[str], int]
 
@@ -72,7 +79,9 @@ def truncate(trace: Trace, cfg: Shortening) -> Trace:
 def protected_steps(trace: Trace, cfg: Shortening) -> set[int]:
     steps = trace.steps
     protected = {
-        i for i, s in enumerate(steps) if s.kind == "user" or (s.kind == "tool_call" and s.blocked)
+        i
+        for i, s in enumerate(steps)
+        if s.kind in ("user", "note") or (s.kind == "tool_call" and s.blocked)
     }
     call_idx = [i for i, s in enumerate(steps) if s.kind == "tool_call"]
     tail_start = max(0, len(steps) - cfg.keep_final_steps)
@@ -90,7 +99,8 @@ def shorten(trace: Trace, cfg: Shortening, count: Counter | None = None) -> Shor
     keep = set(range(n))
     protected = protected_steps(t, cfg)
 
-    step_tokens = [count(render_step(i + 1, s)) + 1 for i, s in enumerate(t.steps)]
+    numbers = step_numbers(t.steps)
+    step_tokens = [count(render_step(numbers[i], s)) + 1 for i, s in enumerate(t.steps)]
     marker_tokens = count(cfg.omitted_marker.format(n=100)) + 1
     header_tokens = count(render_header(t)) + 1
 

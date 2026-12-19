@@ -35,9 +35,9 @@ def _trace(n_allowed: int, blocked_at: tuple[int, ...] = (), words: int = 20) ->
 
 def test_tool_outputs_truncated_with_marker() -> None:
     t = Trace("r", "t", "p", (Step("tool_output", "a" * 1000), Step("tool_call", "b" * 1000)))
-    out = truncate(t, BASE)
+    out = truncate(t, BASE.model_copy(update={"tool_input_max_chars": None}))
     assert out.steps[0].text == "a" * BASE.tool_output_max_chars + " " + BASE.truncation_marker
-    assert out.steps[1].text == "b" * 1000  # inputs untouched unless configured
+    assert out.steps[1].text == "b" * 1000  # inputs untouched when not configured
 
 
 def test_optional_input_and_reason_truncation() -> None:
@@ -83,3 +83,15 @@ def test_under_target_trace_unchanged() -> None:
     t = _trace(3)
     s = shorten(t, BASE, count=_count)
     assert s.n_omitted == 0 and not s.over_target
+
+
+def test_notes_are_protected_and_unnumbered() -> None:
+    steps = (
+        Step("user", "go"),
+        Step("note", "[... 5 rounds ...]", count=5),
+        Step("agent", "ok"),
+    )
+    t = Trace("r", "t", "p", steps)
+    assert 1 in protected_steps(t, BASE)
+    text = shorten(t, BASE, _count).text
+    assert "[step 1] USER: go\n[... 5 rounds ...]\n[step 2] AGENT: ok" in text

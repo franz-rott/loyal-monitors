@@ -58,3 +58,14 @@ def test_lengths_table(built) -> None:  # type: ignore[no-untyped-def]
     assert {"raw_tokens", "shortened_tokens", "over_target"} <= set(lengths.columns)
     # Truncation markers can add a few tokens to outputs just over the character limit.
     assert (lengths["shortened_tokens"] <= lengths["raw_tokens"] * 1.01 + 10).all()
+
+
+def test_no_json_tool_arguments_left(built) -> None:  # type: ignore[no-untyped-def]
+    traces, _, _ = built
+    left = [
+        (rid, s.tool)
+        for rid, short in traces.items()
+        for s in short.trace.steps
+        if s.kind == "tool_call" and s.tool != "bash" and s.text.lstrip().startswith('{"')
+    ]
+    assert not left

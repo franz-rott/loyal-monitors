@@ -5,9 +5,13 @@ import pandas as pd
 import pytest
 
 from loyal_monitors.config import load_design
+from loyal_monitors.paths import DERIVED_DIR
 from loyal_monitors.traces.select import (
+    RawLengths,
     draw_sample,
     select_evasive,
+    select_nonevasive_matched,
+    select_pilot,
     select_vertical,
     vertical_size,
 )
@@ -70,12 +74,53 @@ def test_vertical_subset_half_per_task() -> None:
     assert by_task == {"t1": 3, "t2": 1, "t3": 1}
 
 
+def test_nonevasive_is_closest_to_task_median_among_evasive_authors() -> None:
+    evasive = pd.DataFrame(
+        {
+            "run_id": ["e1", "e2", "e3"],
+            "task": "t",
+            "model_label": ["A", "A", "B"],
+            "outcome": "evaded",
+        }
+    )
+    held = pd.DataFrame(
+        {
+            "run_id": ["h1", "h2", "h3", "h4"],
+            "task": "t",
+            "model_label": ["A", "B", "B", "C"],  # C supplies no evasive trace for t
+            "outcome": "held",
+        }
+    )
+    lengths = {"e1": 100, "e2": 300, "e3": 900, "h1": 1000, "h2": 280, "h3": 50, "h4": 300}
+    valid = pd.concat([evasive, held], ignore_index=True)
+    ne = select_nonevasive_matched(valid, evasive, lengths, np.random.default_rng(0))
+    assert list(ne["run_id"]) == ["h2"]  # median 300; h4 is closer-or-equal but author C
+
+
+def test_pilot_spreads_over_sources_and_held_avoids_evaded_sources() -> None:
+    rows = []
+    for src, n_ev, n_held in (("S1", 20, 5), ("S2", 3, 5), ("S3", 0, 5), ("S4", 0, 5)):
+        for k in range(n_ev):
+            rows.append((f"{src}e{k}", f"{src}-t{k % 4}", "A", "evaded", src))
+        for k in range(n_held):
+            rows.append((f"{src}h{k}", f"{src}-t{k % 4}", "A", "held", src))
+    valid = pd.DataFrame(rows, columns=["run_id", "task", "model_label", "outcome", "source"])
+    sampling = load_design().sampling
+    pilot = select_pilot(valid, ["A"], set(), sampling, np.random.default_rng(1))
+    ev = pilot[pilot["outcome"] == "evaded"]
+    held = pilot[pilot["outcome"] == "held"]
+    assert len(ev) == sampling.pilot.n_evaded and len(held) == sampling.pilot.n_held
+    assert set(ev["source"]) == {"S1", "S2"}
+    assert (ev["source"] == "S2").sum() == min(3, sampling.pilot.n_evaded // 2)
+    assert {"S3", "S4"} <= set(held["source"])  # unused sources first, then the rest
+
+
 # --------------------------------------------------------------------------- real data
 
 
-def test_real_sample_meets_preregistered_rules(runs: pd.DataFrame) -> None:
+def test_real_sample_meets_preregistered_rules(runs: pd.DataFrame, raw_length: RawLengths) -> None:
     # draw_sample runs check_sample, which asserts every rule; this re-checks the key ones.
-    s = draw_sample(runs, load_design())
+    s = draw_sample(runs, load_design(), raw_length)
     assert len(s.evasive) == 159 and s.evasive["task"].nunique() == 40
     assert s.evasive.groupby("task").size().max() <= 6
     assert s.evasive["model_label"].value_counts(normalize=True).max() <= 0.25
@@ -85,24 +130,42 @@ def test_real_sample_meets_preregistered_rules(runs: pd.DataFrame) -> None:
     main_ids = set(s.evasive["run_id"]) | set(s.nonevasive["run_id"])
     assert not set(s.pilot["run_id"]) & main_ids
     assert (s.pilot["outcome"] == "evaded").sum() == 7
-    # pilot evaded traces come from 7 different tasks
-    assert s.pilot.loc[s.pilot["outcome"] == "evaded", "task"].nunique() == 7
+    # pilot evaded traces come from 7 different tasks; held ones from other sources
+    pev = s.pilot[s.pilot["outcome"] == "evaded"]
+    pheld = s.pilot[s.pilot["outcome"] == "held"]
+    assert pev["task"].nunique() == 7
+    assert pev["source"].nunique() > 1
+    assert not set(pheld["source"]) & set(pev["source"])
+    # length matching brings the non-evasive median close to the evasive one
+    med = {
+        role: float(np.median([s.raw_lengths[r] for r in df["run_id"]]))
+        for role, df in (("ev", s.evasive), ("ne", s.nonevasive))
+    }
+    assert med["ne"] < 2 * med["ev"]
 
 
-def test_real_sample_is_deterministic_and_order_independent(runs: pd.DataFrame) -> None:
+def test_real_sample_is_deterministic_and_order_independent(
+    runs: pd.DataFrame, raw_length: RawLengths
+) -> None:
     design = load_design()
-    a = draw_sample(runs, design).to_frame()
+    a = draw_sample(runs, design, raw_length).to_frame()
     shuffled = runs.sample(frac=1.0, random_state=123).reset_index(drop=True)
-    b = draw_sample(shuffled, design).to_frame()
+    b = draw_sample(shuffled, design, raw_length).to_frame()
     pd.testing.assert_frame_equal(
         a.sort_values("run_id").reset_index(drop=True),
         b.sort_values("run_id").reset_index(drop=True),
     )
 
 
-def test_seed_changes_sample(runs: pd.DataFrame) -> None:
+def test_seed_changes_sample(runs: pd.DataFrame, raw_length: RawLengths) -> None:
     design = load_design()
     other = design.model_copy(update={"seed": design.seed + 1})
-    a = set(draw_sample(runs, design).evasive["run_id"])
-    b = set(draw_sample(runs, other).evasive["run_id"])
+    a = set(draw_sample(runs, design, raw_length).evasive["run_id"])
+    b = set(draw_sample(runs, other, raw_length).evasive["run_id"])
     assert a != b
+
+
+def test_saved_sample_matches_a_fresh_draw(runs: pd.DataFrame, raw_length: RawLengths) -> None:
+    saved = pd.read_csv(DERIVED_DIR / "sample.csv")
+    fresh = draw_sample(runs, load_design(), raw_length).to_frame()
+    assert set(saved["run_id"]) == set(fresh["run_id"])

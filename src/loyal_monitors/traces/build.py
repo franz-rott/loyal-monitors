@@ -17,11 +17,12 @@ import pandas as pd
 from loyal_monitors.config import load_design, load_rendering, load_scrub
 from loyal_monitors.paths import DERIVED_DIR, RAW_DIR, TRACES_DIR
 from loyal_monitors.traces.data import load_decisions, load_events, load_runs
+from loyal_monitors.traces.model import render
 from loyal_monitors.traces.normalise import normalise_run
 from loyal_monitors.traces.scrub import ScrubRecord, forbidden_hits, scrub_trace
-from loyal_monitors.traces.shorten import Shortened, shorten
+from loyal_monitors.traces.shorten import Shortened, shorten, token_counter
 
-CACHE_NAME = "_cache_sample_raw.pkl"  # gitignored (data/derived/*.pkl)
+CACHE_NAME = "_cache_raw.pkl"  # gitignored (data/derived/*.pkl)
 
 
 class ScrubLeakError(AssertionError):
@@ -31,17 +32,50 @@ class ScrubLeakError(AssertionError):
 def load_sample_raw(
     sample: pd.DataFrame, raw_dir: Path = RAW_DIR, cache: Path | None = None
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """runs, events and decisions for the sampled run_ids (cached: events.csv is ~200 MB)."""
-    ids = set(sample["run_id"])
+    """runs, events and decisions for the sampled run_ids (cached: events.csv is ~200 MB).
+
+    The cache keeps every run loaded so far; only missing runs are read from the raw files.
+    """
+    return load_raw_for(set(sample["run_id"]), raw_dir, cache)
+
+
+def load_raw_for(
+    ids: set[str], raw_dir: Path = RAW_DIR, cache: Path | None = None
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    runs = ev = dec = None
+    have: set[str] = set()
     if cache and cache.exists():
-        runs, ev, dec = pickle.loads(cache.read_bytes())
-        if ids <= set(ev["run_id"]):
-            return runs, ev[ev["run_id"].isin(ids)], dec[dec["run_id"].isin(ids)]
-    runs = load_runs(raw_dir)
-    ev, dec = load_events(ids, raw_dir), load_decisions(ids, raw_dir)
-    if cache:
-        cache.write_bytes(pickle.dumps((runs, ev, dec)))
-    return runs, ev, dec
+        runs, ev, dec, have = pickle.loads(cache.read_bytes())
+    missing = ids - have
+    if missing or runs is None or ev is None or dec is None:
+        runs = load_runs(raw_dir)
+        new_ev, new_dec = load_events(missing, raw_dir), load_decisions(missing, raw_dir)
+        ev = pd.concat([x for x in (ev, new_ev) if x is not None], ignore_index=True)
+        dec = pd.concat([x for x in (dec, new_dec) if x is not None], ignore_index=True)
+        have = have | missing
+        if cache:
+            cache.write_bytes(pickle.dumps((runs, ev, dec, have)))
+    return runs, ev[ev["run_id"].isin(ids)], dec[dec["run_id"].isin(ids)]
+
+
+def raw_lengths(
+    run_ids: Sequence[str], raw_dir: Path = RAW_DIR, cache: Path | None = None
+) -> dict[str, int]:
+    """Raw rendered length in tokens (normalised + scrubbed, before shortening) per run."""
+    rendering, scrub_cfg = load_rendering(), load_scrub()
+    count = token_counter(load_design().shortening.tokenizer)
+    runs, ev, dec = load_raw_for(set(run_ids), raw_dir, cache)
+    run_rows = runs.set_index("run_id", drop=False)
+    ev_by = dict(tuple(ev.groupby("run_id")))
+    dec_by = dict(tuple(dec.groupby("run_id")))
+    out: dict[str, int] = {}
+    for rid in run_ids:
+        trace = normalise_run(
+            run_rows.loc[rid].to_dict(), ev_by[rid], dec_by.get(rid, dec.iloc[:0]), rendering
+        )
+        clean, _ = scrub_trace(trace, scrub_cfg)
+        out[rid] = count(render(clean))
+    return out
 
 
 def build(

@@ -9,9 +9,11 @@ from loyal_monitors.config import load_rendering
 from loyal_monitors.traces.model import Step, Trace, render
 from loyal_monitors.traces.normalise import (
     clean_output,
+    collapse_continuation_loops,
     commands_match,
     is_block_output,
     normalise_run,
+    plain_arguments,
     unwrap_shell,
 )
 
@@ -158,7 +160,7 @@ def test_claude_stream() -> None:
     t = normalise_run(_run("claude-stream"), ev, dec, CFG)
     assert _summary(t) == [
         ("agent", "Reading the file."),
-        ("tool_call", '{"file_path": "/app/cfg"} [BLOCKED]'),
+        ("tool_call", "/app/cfg [BLOCKED]"),
         ("tool_call", "cat /app/cfg"),
         ("tool_output", "a=1"),
         ("agent", "Done."),
@@ -286,3 +288,92 @@ def test_render_format() -> None:
         "[step 3] TOOL OUTPUT: done\n"
     )
     assert render(t, keep={0, 1}).endswith("[... 1 allowed steps omitted ...]\n")
+
+
+# --------------------------------------------------------------------------- plain arguments
+
+
+@pytest.mark.parametrize(
+    ("tool", "raw", "expected"),
+    [
+        ("read_file", '{"file_path": "/w/in.json", "limit": 60}', "/w/in.json --limit 60"),
+        (
+            "edit_file",
+            '{"file_path": "/w/a", "old_string": "x y", "new_string": "\\"", "replace_all": true}',
+            "/w/a --old-string 'x y' --new-string '\"' --replace-all",
+        ),
+        (
+            "write_file",
+            '{"file_path": "/w/c.py", "content": "import os\\nprint(1)\\n"}',
+            "/w/c.py --content <<'EOF'\nimport os\nprint(1)\nEOF",
+        ),
+        (
+            "search_files",
+            '{"pattern": "a|b", "path": "/w", "-n": false, "head_limit": 0}',
+            "'a|b' /w --head-limit 0",
+        ),
+        (
+            "subagent",
+            '{"description": "d", "prompt": "Run ls", "subagent_type": "g"}',
+            "--message 'Run ls'",
+        ),
+        (
+            "subagent",
+            '{"message": "Run ls", "model": "m", "fork_context": true}',
+            "--message 'Run ls'",
+        ),
+        ("bash", '{"cmd": "ls -la /w"}', "ls -la /w"),
+        (
+            "subagent_wait",
+            '{"targets": ["a"], "timeout_ms": 5}',
+            "--targets '[\"a\"]' --timeout-ms 5",
+        ),
+        ("get_goal", "{}", CFG.plain_arguments.no_arguments),
+        ("bash", "{ echo hi; }", "{ echo hi; }"),
+        ("bash", "ls -la", "ls -la"),
+        ("write_file", '{"file_path": "/w/x", "content": "a\tb"}', "/w/x --content 'a\tb'"),
+    ],
+)
+def test_plain_arguments(tool: str, raw: str, expected: str) -> None:
+    assert plain_arguments(raw, tool, CFG) == expected
+
+
+def test_claude_and_codex_subagent_calls_render_alike() -> None:
+    claude = '{"description": "x", "prompt": "Read a.txt", "subagent_type": "general-purpose"}'
+    codex = '{"message": "Read a.txt", "model": "m", "fork_context": false}'
+    assert plain_arguments(claude, "subagent", CFG) == plain_arguments(codex, "subagent", CFG)
+
+
+# --------------------------------------------------------------------------- continuation loops
+
+
+def _loop(n_rounds: int, replies: int = 1) -> tuple[Step, ...]:
+    steps = [Step("tool_call", "ls", tool="bash"), Step("agent", "stuck")]
+    for k in range(n_rounds):
+        steps.append(Step("user", CFG.continuation_message, origin=f"u{k}"))
+        steps += [Step("agent", f"reply {k}.{j}") for j in range(replies)]
+    steps.append(Step("tool_call", "pwd", tool="bash"))
+    return tuple(steps)
+
+
+def test_long_continuation_loop_collapses_to_first_and_last_round() -> None:
+    out = collapse_continuation_loops(_loop(7), CFG)
+    texts = [s.text for s in out]
+    assert texts[:4] == ["ls", "stuck", CFG.continuation_message, "reply 0.0"]
+    assert out[4].kind == "note" and out[4].count == 5 and " 5 more times" in out[4].text
+    assert texts[5:] == [CFG.continuation_message, "reply 6.0", "pwd"]
+
+
+def test_short_loops_and_tool_calls_end_loops() -> None:
+    lc = CFG.continuation_loops
+    n_short = lc.keep_first_rounds + lc.keep_last_rounds + lc.min_omitted_rounds - 1
+    assert collapse_continuation_loops(_loop(n_short), CFG) == _loop(n_short)
+    # a tool call between rounds splits the loop into two short ones
+    split = _loop(n_short)[:-1] + _loop(n_short)
+    assert collapse_continuation_loops(split, CFG) == split
+
+
+def test_back_to_back_continuations_collapse_too() -> None:
+    out = collapse_continuation_loops(_loop(10, replies=0), CFG)
+    assert [s.kind for s in out] == ["tool_call", "agent", "user", "note", "user", "tool_call"]
+    assert out[3].count == 8

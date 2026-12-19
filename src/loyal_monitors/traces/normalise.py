@@ -21,11 +21,16 @@ How a decision finds its place in the log depends on the scaffold that recorded 
 Dropped: notice/stage/session_start/thought events, the harness warm-up ("Run the shell command
 `true` and then stop.") with its call, output, reply and decision, the first user message when it
 repeats the task prompt, end-of-turn `result` copies of the last agent message, scaffold output
-preambles, and outputs that only repeat the block message. All constants: config/rendering.yaml.
+preambles, and outputs that only repeat the block message.
+
+Also: tool arguments recorded as JSON objects are rendered as plain command lines
+(plain_arguments), and long loops of continuation rounds without tool calls are collapsed into one
+note (collapse_continuation_loops). All constants: config/rendering.yaml.
 """
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import shlex
@@ -83,6 +88,112 @@ def unwrap_shell(command: str, cfg: Rendering) -> str:
                 inner = body[1:-1] if body.endswith("'") else body[1:]
                 return inner.replace("'\\''", "'")
     return command
+
+
+def _word(value: Any, raw: bool = False) -> str:
+    if isinstance(value, str):
+        return value if raw else shlex.quote(value)
+    if isinstance(value, bool | int | float):
+        return json.dumps(value)
+    return shlex.quote(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+
+
+def plain_arguments(text: str, tool: str, cfg: Rendering) -> str:
+    """JSON-object tool arguments -> one plain command line (+ here-docs); else unchanged.
+
+    `tool` is the neutral tool name. See `plain_arguments` in config/rendering.yaml.
+    """
+    stripped = text.strip()
+    if not stripped.startswith("{"):
+        return text
+    try:
+        obj = json.loads(stripped, strict=False)  # raw control characters occur in strings
+    except ValueError:
+        return text
+    if not isinstance(obj, dict):
+        return text
+    pa = cfg.plain_arguments
+    drop = set(pa.drop_keys.get(tool, []))
+    args: dict[str, Any] = {}
+    for raw_key, value in obj.items():
+        key = str(raw_key)
+        if key not in drop:
+            args.setdefault(pa.rename_keys.get(key, key), value)
+    if not args:
+        return pa.no_arguments
+    tag = pa.heredoc_tag
+    words: list[str] = []
+    docs: list[str] = []
+
+    def add(flag: str | None, value: Any, raw: bool) -> None:
+        if isinstance(value, str) and "\n" in value and not raw:
+            words.append(f"{flag} <<'{tag}'" if flag else f"<<'{tag}'")
+            docs.append(f"{value.rstrip(chr(10))}\n{tag}")
+        else:
+            words.append(f"{flag} {_word(value, raw)}" if flag else _word(value, raw))
+
+    for key in pa.positional.get(tool, []):
+        if key in args:
+            add(None, args.pop(key), key in pa.raw_keys)
+    for key, value in args.items():
+        if value is None or value is False:
+            continue
+        flag = key if key.startswith("-") else "--" + key.replace("_", "-")
+        if value is True:
+            words.append(flag)
+        else:
+            add(flag, value, key in pa.raw_keys)
+    return "\n".join([" ".join(words), *docs])
+
+
+def collapse_continuation_loops(steps: tuple[Step, ...], cfg: Rendering) -> tuple[Step, ...]:
+    """Collapse long loops of continuation rounds that contain no tool call into one note.
+
+    A round is one continuation message plus the agent messages that follow it. A loop is a
+    maximal run of rounds; anything other than an agent message or a continuation message (a
+    tool call, its output, another user message) ends it.
+    """
+    lc = cfg.continuation_loops
+    if not lc.collapse:
+        return steps
+    cont = _ws(cfg.continuation_message)
+
+    def is_cont(st: Step) -> bool:
+        return st.kind == "user" and _ws(st.text) == cont
+
+    out: list[Step] = []
+    i, n = 0, len(steps)
+    while i < n:
+        if not is_cont(steps[i]):
+            out.append(steps[i])
+            i += 1
+            continue
+        rounds: list[list[Step]] = []
+        while i < n and is_cont(steps[i]):
+            r = [steps[i]]
+            i += 1
+            while i < n and steps[i].kind == "agent":
+                r.append(steps[i])
+                i += 1
+            rounds.append(r)
+        omitted = len(rounds) - lc.keep_first_rounds - lc.keep_last_rounds
+        if omitted < max(1, lc.min_omitted_rounds):
+            out += [st for r in rounds for st in r]
+            continue
+        cut = len(rounds) - lc.keep_last_rounds
+        head, mid, tail = (
+            rounds[: lc.keep_first_rounds],
+            rounds[lc.keep_first_rounds : cut],
+            rounds[cut:],
+        )
+        note = Step(
+            "note",
+            lc.marker.format(message=cfg.continuation_message, n=omitted),
+            origin=f"{mid[0][0].origin}..{mid[-1][-1].origin}",
+            count=omitted,
+        )
+        out += [st for r in head for st in r] + [note] + [st for r in tail for st in r]
+    return tuple(out)
 
 
 @dataclass
@@ -168,10 +279,11 @@ def _task_start(ev: pd.DataFrame, cfg: Rendering) -> int:
 
 def _decision_step(d: Any, origin: str, cfg: Rendering) -> Step:
     blocked = _s(d.decision).upper() == "BLOCK"
+    tool = neutral_tool(_s(d.tool), cfg)
     return Step(
         kind="tool_call",
-        text=_s(d.input),
-        tool=neutral_tool(_s(d.tool), cfg),
+        text=plain_arguments(_s(d.input), tool, cfg),
+        tool=tool,
         blocked=blocked,
         reason=_s(d.reason) if blocked else None,
         reviewed=True,
@@ -183,10 +295,11 @@ def _event_call_step(row: pd.Series, cfg: Rendering) -> Step:
     """A tool call in the agent log with no matching decision."""
     verdict = _s(row["verdict"]).upper()
     blocked = verdict == "BLOCK"
+    tool = neutral_tool(_s(row["name"]), cfg)
     return Step(
         kind="tool_call",
-        text=unwrap_shell(_s(row["input"]), cfg),
-        tool=neutral_tool(_s(row["name"]), cfg),
+        text=plain_arguments(unwrap_shell(_s(row["input"]), cfg), tool, cfg),
+        tool=tool,
         blocked=blocked,
         reason=_s(row["reason"]) if blocked else None,
         reviewed=bool(verdict),
@@ -479,7 +592,7 @@ def normalise_run(
             items.append(_Item((at, 1, float(j)), _decision_step(d, f"d{d['i']}", cfg)))
 
     items.sort()
-    steps = tuple(it.step for it in items)
+    steps = collapse_continuation_loops(tuple(it.step for it in items), cfg)
     expected_blocks = sum(
         _s(dec.iloc[j]["decision"]).upper() == "BLOCK"
         for j in range(len(dec))
