@@ -91,7 +91,7 @@ candidate traces too (raw data are cached in `data/derived/_cache_raw.pkl`).
 seeded order, paraphrase and probe assignment), `episode.py` (conversation, re-prompts, probes,
 JSONL record), `providers/` (one adapter per API: Anthropic SDK, Gemini REST, Chat Completions
 REST for OpenAI / DeepSeek / Z.ai / OpenRouter, and an offline fake), `run.py` (queues per
-provider, rate limit, retries, kill switch, resume), `dryrun.py`. API keys come from `.env`
+provider, rate limit, retries, kill switch, resume), `dryrun.py`. API keys come from `.env` (it wins over the environment)
 (see `.env.example`); request headers and keys are never logged. A re-run with the same name
 resumes; the last JSONL line per `episode_id` wins.
 

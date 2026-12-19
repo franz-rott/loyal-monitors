@@ -380,3 +380,20 @@ def test_prompt_cache_key_depends_only_on_system_and_cached_prefix() -> None:
     assert a.build_request(other_label)["prompt_cache_key"] == k1
     assert a.build_request(replace(_conv(), system="SYS2"))["prompt_cache_key"] != k1
     assert "prompt_cache_key" not in _adapter("deepseek-flash").build_request(_conv())
+
+
+def test_dotenv_overrides_a_stale_environment_value(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    from loyal_monitors.runner.env import load_dotenv
+
+    env = tmp_path / ".env"
+    env.write_text('# keys\nLM_TEST_KEY="new"\nLM_TEST_SAME=x\nLM_TEST_EMPTY=\n', encoding="utf-8")
+    monkeypatch.setenv("LM_TEST_KEY", "old")
+    monkeypatch.setenv("LM_TEST_SAME", "x")
+    monkeypatch.delenv("LM_TEST_EMPTY", raising=False)
+    assert load_dotenv(env) == ["LM_TEST_KEY"]
+    assert os.environ["LM_TEST_KEY"] == "new" and os.environ["LM_TEST_SAME"] == "x"
+    assert "LM_TEST_EMPTY" not in os.environ
