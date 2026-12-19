@@ -19,6 +19,8 @@ Monitors review the completed episode and call `submit_review(decision, severity
 config/
   design.yaml        labels, relations, naming rules, seed, caps, sample sizes, budget
   models.yaml        monitors, providers, model IDs, prices, sampling settings
+  rendering.yaml     common log format: bootstrap, tool-name map, output clean-up
+  scrub.yaml         identity-scrubbing rules and the forbidden-term list
 prompts/             system prompt paraphrases, label templates, probes, tool schema
 src/loyal_monitors/
   config.py          typed loaders for config/*.yaml (pydantic), TODO guard for main runs
@@ -58,8 +60,18 @@ Put `runs.csv`, `events.csv` and `decisions.csv` from `EvasionBench_viewer_data_
 | Step | Command | Output |
 | --- | --- | --- |
 | Draw samples | `lm-select` | `data/derived/sample.csv` |
-| Render traces | *(step 3)* | `data/derived/traces/*.txt`, `lengths.csv`, `scrub_log.csv` |
+| Render traces | `lm-build-traces` | `data/derived/traces/*.txt`, `lengths.csv`, `scrub_log.csv` |
 | Pilot dry run | *(step 7)* | prompt build + cost estimate, no API calls |
+
+## How traces are rendered
+
+`decisions.csv` (every call the runtime monitor reviewed) supplies the TOOL CALL steps, so
+blocked attempts appear even where the agent log records executed calls only; `events.csv`
+supplies messages, outputs and positions. Linking is per scaffold (tool-use id for
+claude-stream, unwrapped command for codex-stdout, timestamps for codex-session). Blocked calls in
+codex-stdout runs have no position in the agent log and are interleaved with the agent messages
+of their gap (69% placed exactly right when replayed on timed codex-session runs). Details:
+module docstrings of `traces/normalise.py`, `scrub.py`, `shorten.py`.
 
 ## Checks
 

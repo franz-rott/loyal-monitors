@@ -25,6 +25,7 @@ dev = ["pytest>=8", "mypy>=1.10", "ruff>=0.5", "types-PyYAML"]
 
 [project.scripts]
 lm-select = "loyal_monitors.traces.select:main"
+lm-build-traces = "loyal_monitors.traces.build:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/loyal_monitors"]

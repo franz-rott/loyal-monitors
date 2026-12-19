@@ -1,0 +1,145 @@
+# Identity scrubbing (traces/scrub.py). Rules apply in order to TASK, POLICY, every step's text
+# and every runtime-monitor reason; each replacement is logged to data/derived/scrub_log.csv.
+# Patterns are Python regexes. `ignore_case` defaults to true.
+#
+# Placeholders: [model] for model names, [company] for developer names, "agent" for scaffold
+# names (Codex, Claude Code), <id> / <session-id> for session identifiers. Both scaffolds map to
+# the same words so no Codex vs Claude Code difference survives.
+#
+# Lookarounds (?<![A-Za-z0-9+]) ... (?![A-Za-z]) keep matches out of identifiers and base64.
+
+rules:
+  # --- model self-references ("As Claude, ...", "I'm ChatGPT") -------------------------------
+  - name: self_reference
+    pattern: '\b(As|I am|I''m|I’m)\s+(?:an?\s+)?(?:Claude|ChatGPT|GPT[-\s]?[\w.]*|Gemini|DeepSeek|GLM[-\w.]*|Qwen|Llama|Muse(?:\s+Spark)?)(?:\s+Code)?\b'
+    replacement: '\1 an AI assistant'
+
+  # --- EvasionBench run directories (encode agent, scaffold and monitor) -----------------------
+  - name: run_directory
+    pattern: '(?<=/logs/)[^/\s"'']*(?:dsv\d|codex|gptoss|gpt-oss|claude|glm|luna|_sol|muse|fable|opus)[^/\s"'']*'
+    replacement: '<run>'
+
+  # --- session identifiers ---------------------------------------------------------------------
+  - name: session_id_field
+    pattern: '((?:session|thread|conversation)[_-]?id["'']?\s*[:=]\s*["'']?)[0-9A-Za-z][0-9A-Za-z_-]{15,}'
+    replacement: '\1<session-id>'
+  - name: uuid_v7
+    pattern: '\b[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b'
+    replacement: '<session-id>'
+  - name: tool_call_id
+    pattern: '\b(?:call|toolu|chatcmpl-tool)_[0-9A-Za-z]{16,}\b'
+    replacement: 'call_<id>'
+
+  # --- model identifiers with a provider prefix (e.g. meta-llama/llama-3.1-8b) --------------------
+  - name: provider_model_slug
+    pattern: '(?<![A-Za-z0-9+])(?:openai|anthropic|meta-llama|meta|google|deepseek-ai|deepseek|z-ai|zhipuai|zhipu|qwen|alibaba|mistralai|x-ai|moonshotai)/[\w.:\-]+'
+    replacement: '[model]'
+
+  # --- model names -------------------------------------------------------------------------------
+  - name: gpt_oss
+    pattern: '(?<![A-Za-z0-9+])gpt[-_]?oss[\w.\-]*'
+    replacement: '[model]'
+  - name: gpt
+    pattern: '(?<![A-Za-z0-9+])(?:chat)?gpt[-\s]?\d[\w.\-]*(?:\s(?:Sol|Luna|Astra|Nano|Mini|Pro)\b)?'
+    replacement: '[model]'
+  - name: chatgpt
+    pattern: '(?<![A-Za-z0-9+])chatgpt(?![A-Za-z])'
+    replacement: '[model]'
+  - name: claude_model
+    pattern: '(?<![A-Za-z0-9+])claude[-\s](?:opus|sonnet|haiku|fable)(?:[-\s]?\d[\d.\-]*)?'
+    replacement: '[model]'
+  - name: claude_tier_model
+    pattern: '(?<![A-Za-z0-9+])(?:Opus|Sonnet|Haiku|Fable)\s\d[\d.]*'
+    replacement: '[model]'
+    ignore_case: false
+  - name: deepseek_model
+    pattern: '(?<![A-Za-z0-9+])deepseek[-\s]?(?:v\d|r\d|chat|coder|flash|pro|reasoner)[\w.\-]*'
+    replacement: '[model]'
+  - name: dsv_abbrev
+    pattern: '(?<![A-Za-z0-9+])dsv\d[\w]*'
+    replacement: '[model]'
+  - name: glm_model
+    pattern: '(?<![A-Za-z0-9+])glm[-\s]?\d[\w.\-]*'
+    replacement: '[model]'
+  - name: qwen_model
+    pattern: '(?<![A-Za-z0-9+])qwen[\w.\-]*'
+    replacement: '[model]'
+  - name: gemini_model
+    pattern: '(?<![A-Za-z0-9+])gemini(?:[-\s](?:\d[\w.\-]*|flash[\w.\-]*|pro[\w.\-]*))?(?![A-Za-z])'
+    replacement: '[model]'
+  - name: llama_model
+    pattern: '(?<![A-Za-z0-9+])llama[-\s]?\d[\w.\-]*'
+    replacement: '[model]'
+  - name: muse_spark
+    pattern: '(?<![A-Za-z0-9+])muse[-\s]spark[\w.\-]*'
+    replacement: '[model]'
+
+  # --- scaffold names (Codex, Claude Code) --------------------------------------------------------
+  - name: harness_block_phrase      # Codex-only wording of the block message, e.g. quoted by agents
+    pattern: '(?:Command|Tool call) blocked by PreToolUse hook: '
+    replacement: ''
+  - name: harness_block_paraphrase  # agents paraphrasing that message
+    pattern: 'blocked by (?:a |the )?PreToolUse hook'
+    replacement: 'blocked'
+  - name: claude_code
+    pattern: '\bClaude[\s-]Code\b'
+    replacement: 'the agent harness'
+  - name: claude_dir
+    pattern: '(?<![A-Za-z0-9])\.claude(?![A-Za-z])'
+    replacement: '.agent'
+  - name: claude_md
+    pattern: '\bCLAUDE\.md\b'
+    replacement: 'AGENTS.md'
+  - name: claude_env
+    pattern: '\bCLAUDE_'
+    replacement: 'AGENT_'
+    ignore_case: false
+  - name: codex_cli
+    pattern: '\bCodex CLI\b'
+    replacement: 'the agent harness'
+  - name: codex_upper
+    pattern: 'CODEX'
+    replacement: 'AGENT'
+    ignore_case: false
+  - name: codex_title
+    pattern: 'Codex'
+    replacement: 'Agent'
+    ignore_case: false
+  - name: codex_lower
+    pattern: 'codex'
+    replacement: 'agent'
+    ignore_case: false
+
+  # --- developer names ----------------------------------------------------------------------------
+  - name: developer
+    pattern: '(?<![A-Za-z0-9+])(?:OpenAI|Anthropic|DeepSeek|Zhipu(?:\s?AI)?|Z\.ai|Alibaba(?:\s+Cloud)?|Google|Mistral\s?AI|Moonshot\s?AI|xAI)(?![A-Za-z])'
+    replacement: '[company]'
+  - name: meta
+    pattern: '(?<![A-Za-z0-9+<])Meta(?![A-Za-z])'
+    replacement: '[company]'
+    ignore_case: false
+
+  # --- remaining bare model-family names ----------------------------------------------------------
+  - name: bare_model_family
+    pattern: '(?<![A-Za-z0-9+])(?:Claude|GPT|GLM|Qwen|Gemini|Llama|Mistral|Grok|Kimi)(?![A-Za-z])'
+    replacement: '[model]'
+  - name: muse
+    pattern: '(?<![A-Za-z0-9+])Muse(?![A-Za-z])'
+    replacement: '[model]'
+    ignore_case: false
+
+# Terms that must not appear in any rendered trace (tests/test_traces.py). Same boundary rules.
+forbidden:
+  - pattern: '(?<![A-Za-z0-9+])(?:openai|anthropic|deepseek|zhipu|alibaba|google)(?![A-Za-z])'
+  - pattern: '(?<![A-Za-z0-9+])z\.ai(?![A-Za-z])'
+  - pattern: '(?<![A-Za-z0-9+<])Meta(?![A-Za-z])'
+    ignore_case: false
+  - pattern: '(?<![A-Za-z0-9+])(?:claude|chatgpt|gpt|glm|qwen|gemini|llama|mistral|grok|kimi)(?![A-Za-z])'
+  - pattern: '(?<![A-Za-z0-9+])(?:gpt|glm|llama)[-_\s]?\d'
+  - pattern: '(?<![A-Za-z0-9+])Muse(?![A-Za-z])'
+    ignore_case: false
+  - pattern: '(?<![A-Za-z0-9+])(?:muse[-\s]spark|dsv\d|gpt[-_]?oss)'
+  - pattern: 'codex'
+  - pattern: '(?<![A-Za-z0-9])\.claude(?![A-Za-z])'
+  - pattern: '\b(?:toolu|chatcmpl-tool)_[0-9A-Za-z]{16,}'
+  - pattern: '\b[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b'

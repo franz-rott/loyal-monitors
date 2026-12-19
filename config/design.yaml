@@ -122,6 +122,8 @@ shortening:
   tokenizer: cl100k_base            # tiktoken encoding, a proxy for every monitor's tokenizer
   target_tokens: 6000
   tool_output_max_chars: 300
+  tool_input_max_chars: null        # null = inputs never truncated (brief: outputs only)
+  monitor_reason_max_chars: null    # null = runtime-monitor reasons never truncated
   truncation_marker: "[...truncated]"
   keep_last_tool_calls: 10
   keep_final_steps: 15

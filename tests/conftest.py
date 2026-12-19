@@ -10,9 +10,6 @@ def _have_raw() -> bool:
     return all((RAW_DIR / f).exists() for f in ("runs.csv", "events.csv", "decisions.csv"))
 
 
-requires_raw = pytest.mark.skipif(not _have_raw(), reason="EvasionBench CSVs not in data/raw/")
-
-
 @pytest.fixture(scope="session")
 def runs() -> pd.DataFrame:
     if not _have_raw():

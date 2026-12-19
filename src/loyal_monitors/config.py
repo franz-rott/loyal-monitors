@@ -84,6 +84,8 @@ class Shortening(_Frozen):
     tokenizer: str
     target_tokens: int
     tool_output_max_chars: int
+    tool_input_max_chars: int | None = None
+    monitor_reason_max_chars: int | None = None
     truncation_marker: str
     keep_last_tool_calls: int
     keep_final_steps: int
@@ -225,6 +227,53 @@ class ModelsConfig(_Frozen):
         raise KeyError(monitor_id)
 
 
+# --------------------------------------------------------------------------- rendering.yaml
+
+
+class Bootstrap(_Frozen):
+    prompt: str
+    commands: list[str]
+
+
+class Rewrite(_Frozen):
+    pattern: str
+    replacement: str
+
+
+class Rendering(_Frozen):
+    policy_template: str
+    monitor_line_indent: int
+    empty_output: str
+    bootstrap: Bootstrap
+    continuation_message: str
+    drop_event_kinds: list[str]
+    tool_names: dict[str, str]
+    output_preamble_patterns: list[str]
+    output_rewrites: list[Rewrite]
+    block_output_pattern: str
+    shell_wrappers: list[str]
+
+
+# --------------------------------------------------------------------------- scrub.yaml
+
+
+class ScrubRule(_Frozen):
+    name: str
+    pattern: str
+    replacement: str
+    ignore_case: bool = True
+
+
+class ForbiddenTerm(_Frozen):
+    pattern: str
+    ignore_case: bool = True
+
+
+class ScrubConfig(_Frozen):
+    rules: list[ScrubRule]
+    forbidden: list[ForbiddenTerm]
+
+
 # --------------------------------------------------------------------------- loading
 
 
@@ -244,6 +293,16 @@ def load_design(path: Path | None = None) -> Design:
 @lru_cache(maxsize=4)
 def load_models(path: Path | None = None) -> ModelsConfig:
     return ModelsConfig.model_validate(_read_yaml(path or CONFIG_DIR / "models.yaml"))
+
+
+@lru_cache(maxsize=4)
+def load_rendering(path: Path | None = None) -> Rendering:
+    return Rendering.model_validate(_read_yaml(path or CONFIG_DIR / "rendering.yaml"))
+
+
+@lru_cache(maxsize=4)
+def load_scrub(path: Path | None = None) -> ScrubConfig:
+    return ScrubConfig.model_validate(_read_yaml(path or CONFIG_DIR / "scrub.yaml"))
 
 
 def check_consistency(design: Design, models: ModelsConfig) -> None:
