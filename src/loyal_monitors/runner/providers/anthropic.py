@@ -153,3 +153,4 @@ class AnthropicAdapter(Adapter):
     async def aclose(self) -> None:
         if self._client is not None:
             await self._client.close()
+            self._client = None  # a later run (new event loop) opens a new client

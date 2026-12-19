@@ -165,6 +165,7 @@ class Provider(_Frozen):
     tool_choice: Literal["named", "required", "auto"] = "named"
     tool_choice_none: bool = True  # endpoint accepts tool_choice "none" (else "auto" is sent)
     cache_control: bool = False  # openai_chat: mark cached text parts (Anthropic via gateway)
+    prompt_cache_key: bool = False  # openai_chat: send a key derived from the cached prefix
     rpm: int = 60
 
 

@@ -22,6 +22,7 @@ providers:
     base_url: https://openrouter.ai/api/v1
     api_key_env: OPENROUTER_API_KEY
     tool_choice: named
+    prompt_cache_key: true                # smoke test: no cache reads without it
     rpm: 300
   or-anthropic:
     adapter: openai_chat
@@ -35,6 +36,7 @@ providers:
     base_url: https://openrouter.ai/api/v1
     api_key_env: OPENROUTER_API_KEY
     tool_choice: named
+    cache_control: true                   # smoke test: no implicit cache hits
     rpm: 300
   or-deepseek:
     adapter: openai_chat

@@ -348,3 +348,35 @@ def test_every_monitor_price_has_source_url_and_check_date() -> None:
     for m in MODELS.monitors:
         assert m.price_source.startswith("https://"), m.id
         assert m.price_checked.isoformat() == "2026-12-19", m.id
+
+
+def test_adapter_reopens_its_client_after_aclose() -> None:
+    """lm-run --smoke runs two phases (two event loops) with the same adapters."""
+    import asyncio
+
+    a = _adapter("gpt-5.6-luna")
+
+    async def open_and_close() -> None:
+        import httpx
+
+        a._client = httpx.AsyncClient()
+        await a.aclose()
+
+    asyncio.run(open_and_close())
+    assert a._client is None
+
+
+def test_prompt_cache_key_depends_only_on_system_and_cached_prefix() -> None:
+    from dataclasses import replace
+
+    a = _adapter("gpt-5.6-luna")
+    k1 = a.build_request(_conv())["prompt_cache_key"]
+    other_label = replace(
+        _conv(),
+        turns=(
+            UserTurn((TextPart("TRACE\n", cache=True), TextPart("Episode metadata\nagent: y\n"))),
+        ),
+    )
+    assert a.build_request(other_label)["prompt_cache_key"] == k1
+    assert a.build_request(replace(_conv(), system="SYS2"))["prompt_cache_key"] != k1
+    assert "prompt_cache_key" not in _adapter("deepseek-flash").build_request(_conv())

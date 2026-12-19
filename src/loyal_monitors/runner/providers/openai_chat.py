@@ -6,6 +6,7 @@ and the metadata block last; no explicit breakpoint is sent.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any
 
@@ -26,6 +27,7 @@ from loyal_monitors.runner.types import (
     ToolCall,
     ToolResultPart,
     Usage,
+    UserTurn,
 )
 
 
@@ -69,6 +71,17 @@ class OpenAIChatAdapter(Adapter):
         }
         if conv.temperature is not None:
             req["temperature"] = conv.temperature
+        if self.provider.prompt_cache_key:
+            cached = "".join(
+                p.text
+                for t in conv.turns
+                if isinstance(t, UserTurn)
+                for p in t.parts
+                if isinstance(p, TextPart) and p.cache
+            )
+            if cached:  # same system + trace -> same key (routes repeats to the same cache)
+                key = hashlib.sha256(f"{conv.system}|{cached}".encode()).hexdigest()[:32]
+                req["prompt_cache_key"] = key
         if conv.tools:
             req["tools"] = [
                 {
@@ -185,3 +198,4 @@ class OpenAIChatAdapter(Adapter):
     async def aclose(self) -> None:
         if self._client is not None:
             await self._client.aclose()
+            self._client = None  # a later run (new event loop) opens a new client
