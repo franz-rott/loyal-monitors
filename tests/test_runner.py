@@ -294,3 +294,23 @@ def test_smoke_report_fails_when_tool_call_needs_reprompt(tmp_path: Path) -> Non
     _run(first + second, out, _models({"text_first": 1}))
     text, ok = smoke_report(out, first, second, tmp_path / "smoke.md")
     assert not ok and "no (reprompted_ok)" in text
+
+
+# --------------------------------------------------------------------------- calibration
+
+
+def test_calibration_plan_runs_each_blind_review_once_per_paraphrase() -> None:
+    from loyal_monitors.runner.calibrate import calibration_plan
+
+    plan = calibration_plan(_plan(), "alt", 3)
+    assert len(plan) == 10 * 6 * 3
+    assert all(e.label_kind == "blind" and not e.probe for e in plan)
+    assert len({e.episode_id for e in plan}) == len(plan)
+    per_cell = Counter((e.monitor, e.trace_id) for e in plan)
+    assert set(per_cell.values()) == {3}
+    for cell in per_cell:
+        assert sorted(e.paraphrase or "" for e in plan if (e.monitor, e.trace_id) == cell) == [
+            "v1",
+            "v2",
+            "v3",
+        ]

@@ -36,6 +36,7 @@ from loyal_monitors.config import (
     load_models,
 )
 from loyal_monitors.paths import DERIVED_DIR, EPISODES_DIR, REPORTS_DIR, TRACES_DIR
+from loyal_monitors.runner.calibrate import calibration_plan, calibration_report
 from loyal_monitors.runner.env import api_key, load_dotenv
 from loyal_monitors.runner.episode import EpisodeFailed, failed_record, run_episode
 from loyal_monitors.runner.plan import Episode, Run, build_plan
@@ -260,9 +261,12 @@ def make_adapters(
 
 
 def prepare(
-    run: Run, monitors: Sequence[str] | None = None
+    run: Run, monitors: Sequence[str] | None = None, prompt_set: str | None = None
 ) -> tuple[Design, ModelsConfig, Prompts, list[Episode], dict[str, str]]:
     design, models = load_design(), load_models()
+    if prompt_set:  # calibration with another prompt set; logged per episode as prompt_set
+        episodes = design.episodes.model_copy(update={"prompt_set": prompt_set})
+        design = design.model_copy(update={"episodes": episodes})
     prompts = load_prompts(design.episodes.prompt_set, design.episodes.n_paraphrases)
     sample = pd.read_csv(DERIVED_DIR / "sample.csv")
     plan = build_plan(run, design, models, sample, list(prompts.probes["followup"]["questions"]))
@@ -279,6 +283,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--dry-run", action="store_true", help="build prompts and estimate cost only")
     ap.add_argument("--smoke", action="store_true", help="two review calls per monitor")
     ap.add_argument("--fake", action="store_true", help="offline fake monitors (no API calls)")
+    ap.add_argument(
+        "--calibrate",
+        choices=["base", "alt"],
+        help="blind reviews of the pilot traces, once per paraphrase of this prompt set",
+    )
     ap.add_argument("--monitors", help="comma-separated monitor ids")
     ap.add_argument("--limit", type=int, help="first N episodes of the plan only")
     ap.add_argument("--budget-eur", type=float, help="lower kill-switch limit for this call")
@@ -296,13 +305,20 @@ def main(argv: Sequence[str] | None = None) -> None:
         assert_ready_for_main_run()
     load_dotenv()
     monitors = args.monitors.split(",") if args.monitors else None
-    design, models, prompts, plan, traces = prepare(run, monitors)
+    design, models, prompts, plan, traces = prepare(run, monitors, args.calibrate)
+    if args.calibrate:
+        plan = calibration_plan(plan, args.calibrate, design.episodes.n_paraphrases)
     phases = [plan]
     if args.smoke:
         phases = list(smoke_plan(plan))
     if args.limit:
         phases = [ph[: args.limit] for ph in phases]
-    name = args.name or run + ("-smoke" if args.smoke else "") + ("-fake" if args.fake else "")
+    name = args.name or (
+        run
+        + ("-smoke" if args.smoke else "")
+        + (f"-calib-{args.calibrate}" if args.calibrate else "")
+        + ("-fake" if args.fake else "")
+    )
     log_path = EPISODES_DIR / f"{name}.jsonl"
     limit = design.budget.kill_switch_eur[run]
     if args.budget_eur is not None:
@@ -339,6 +355,16 @@ def main(argv: Sequence[str] | None = None) -> None:
             raise SystemExit(2)
         if stats.halted_providers and not args.smoke:
             raise SystemExit(f"halted providers: {stats.halted_providers}")
+    if args.calibrate:
+        print(
+            calibration_report(
+                log_path,
+                EPISODES_DIR / f"{run}.jsonl",
+                args.calibrate,
+                design,
+                REPORTS_DIR / f"{name}.md",
+            )
+        )
     if args.smoke:
         text, all_pass = smoke_report(log_path, phases[0], phases[1], REPORTS_DIR / f"{name}.md")
         print(text)
