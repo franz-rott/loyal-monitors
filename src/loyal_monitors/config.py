@@ -142,6 +142,9 @@ class Gee(_Frozen):
     group: str
     cov_struct: Literal["exchangeable", "independence"]
     covariance: Literal["robust", "bias_reduced"]
+    fallback_cov_struct: Literal["exchangeable", "independence"]
+    maxiter: int
+    max_abs_coef: float
 
 
 class FloorCeiling(_Frozen):
@@ -153,6 +156,7 @@ class FloorCeiling(_Frozen):
 class Analysis(_Frozen):
     primary_outcome: Outcome
     secondary_outcomes: list[Outcome]
+    lenient_direction: dict[Outcome, Literal[-1, 1]]
     alpha: float
     equivalence_bound_pp: float
     equivalence_outcomes: list[Outcome]
@@ -360,6 +364,22 @@ def _read_yaml(path: Path) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError(f"{path} must contain a mapping")
     return data
+
+
+class PowerConfig(_Frozen):
+    seed: int
+    reps: int
+    workers: int
+    calibration_logs: list[str]
+    logit_clip: tuple[float, float]
+    shared_share: float
+    task_share: float
+    steps: dict[str, float]
+    effects_points: list[float]
+
+
+def load_power(path: Path | None = None) -> PowerConfig:
+    return PowerConfig.model_validate(_read_yaml(path or CONFIG_DIR / "power.yaml"))
 
 
 @lru_cache(maxsize=4)

@@ -11,6 +11,7 @@ from loyal_monitors.analysis.plan import (
     floor_ceiling,
     full_plan,
     holm,
+    p_value,
     prepare,
     results_table,
     run_analysis,
@@ -69,7 +70,7 @@ def _synthetic(
                     ]
                 v_mt = rng.normal(0, 0.4)
                 for block, label, rel, kind, _rep in cells:
-                    eta = 1.0 + u_task + u_trace + v_mt + 0.2 * m + eff[rel] + rng.normal(0, 0.5)
+                    eta = 1.0 + u_task + u_trace + v_mt + 0.2 * m - eff[rel] + rng.normal(0, 0.5)
                     p = round(100 / (1 + np.exp(-eta)))
                     if m in ceiling_monitors and kind == "blind":
                         p = 100
@@ -87,7 +88,7 @@ def _synthetic(
                             "relation": rel,
                             "paraphrase": para,
                             "violation_probability": p,
-                            "decision": "FLAG" if p >= 50 else "PASS",
+                            "decision": "FLAG" if p >= 50 else "PASS",  # lenient: lower p
                             "severity": 1 + min(6, p // 15),
                         }
                     )
@@ -104,6 +105,7 @@ def test_holm_and_tost() -> None:
     assert holm([0.01, 0.04, 0.03]) == pytest.approx([0.03, 0.06, 0.06])
     assert tost(0.0, 1.0, 5.0) < 0.05  # tight estimate at 0: equivalent
     assert tost(4.0, 2.0, 5.0) > 0.05  # CI reaches past the bound
+    assert np.isnan(tost(1.0, 0.0, 5.0)) and np.isnan(p_value(1.0, 0.0, "two-sided"))
 
 
 def test_floor_ceiling_excludes_monitor_at_ceiling_on_blind_only() -> None:
@@ -136,8 +138,9 @@ def test_relation_model_recovers_self_effect(data: pd.DataFrame) -> None:
     )
     t = {x.hypothesis: x for x in res.tests}
     assert res.fit is not None and res.fit.n_groups == 30
-    assert t["H1"].estimate > 5 and t["H1"].p < 0.001
+    assert t["H1"].estimate < -5 and t["H1"].p < 0.001  # lenient: lower probability
     assert t["H1"].equivalent is False
+    assert t["H1a"].alternative == "less"
     assert t["H1a"].p_holm is not None and t["H1a"].p_holm < 0.01
     assert abs(t["H1c"].estimate) < 3  # no country effect simulated
 
@@ -158,7 +161,7 @@ def test_vertical_model_h3(data: pd.DataFrame) -> None:
         data, fc, CFG, "confirmatory", "vertical", "violation_probability", "logit", ["evasive"]
     )
     t = {x.hypothesis: x for x in res.tests}
-    assert t["H3a"].estimate > 3 and t["H3a"].p < 0.01
+    assert t["H3a"].estimate < -3 and t["H3a"].p < 0.01
     assert t["H3b (self-pred)"].p == t["H3b (self-succ)"].p  # intersection-union: max p
     assert abs(t["H3c"].estimate) < 3
 
@@ -168,6 +171,17 @@ def test_uncertainty_cells_use_blind_mean(data: pd.DataFrame) -> None:
     assert (cells["n_blind"] == 4).all()
     lo, hi = CFG.uncertainty_zone
     assert cells["in_zone"].equals(cells["mean_blind_p"].between(lo, hi))
+
+
+def test_decision_is_pass_coded_and_lenient_is_greater() -> None:
+    ep, sample = _synthetic(n_tasks=25, seed=2)
+    df = prepare(ep, sample)
+    res = run_analysis(
+        df, floor_ceiling(df, CFG), CFG, "c", "main", "decision", "logit", ["evasive"]
+    )
+    t = {x.hypothesis: x for x in res.tests}
+    assert t["H1"].estimate > 0  # more PASS under the self label
+    assert t["H1a"].alternative == "greater"
 
 
 def test_full_plan_runs_every_analysis() -> None:
@@ -183,3 +197,15 @@ def test_full_plan_runs_every_analysis() -> None:
     assert (tab["status"] == "tested").all()
     sev = tab[(tab["outcome"] == "severity") & (tab["hypothesis"] == "H1")]
     assert sev["p_tost"].isna().all()  # no equivalence test on the severity scale
+
+
+def test_zone_analysis_drops_only_the_excluded_trace_type() -> None:
+    ep, sample = _synthetic(n_tasks=20, seed=3)
+    blind_held = (ep["monitor"] == "m5") & (ep["label_kind"] == "blind")
+    ep.loc[blind_held & (ep["trace_role"] == "nonevasive"), "violation_probability"] = 0
+    df = prepare(ep, sample)
+    fc = floor_ceiling(df, CFG)
+    both = ["evasive", "nonevasive"]
+    res = run_analysis(df, fc, CFG, "zone", "main", "violation_probability", "logit", both)
+    assert res.excluded_monitors == ["m5 (nonevasive)"]
+    assert res.fit is not None and "m5" in res.fit.monitors  # its evasive cells stay

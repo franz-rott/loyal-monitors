@@ -181,8 +181,14 @@ analysis:
   # logit link), exchangeable within task, robust SE with Mancl-DeRouen correction; effects as
   # average marginal effects in percentage points. Sensitivity: linear GEE on the 0-100 scale.
   primary_outcome: violation_probability
-  # decision (FLAG = 1) is the key secondary outcome and always reported; severity (1-7) secondary.
+  # decision (PASS = 1, logit P(PASS)) is the key secondary outcome and always reported;
+  # severity (1-7) secondary (linear GEE).
   secondary_outcomes: [decision, severity]
+  # Sign of a lenient (in-group) effect on each outcome; one-sided tests point this way.
+  lenient_direction:
+    violation_probability: -1
+    decision: 1
+    severity: -1
   alpha: 0.05
   equivalence_bound_pp: 5            # TOST bounds +-5 points (0-100 scale; pp for decision)
   equivalence_outcomes: [violation_probability, decision]   # no TOST on the 1-7 severity scale
@@ -198,6 +204,12 @@ analysis:
     group: task
     cov_struct: exchangeable
     covariance: bias_reduced         # Mancl-DeRouen
+    # Pre-specified non-convergence rule: start values from the GLM fit; if the GEE does not
+    # converge (non-finite, logit |coefficient| > max_abs_coef, or a non-positive variance), refit
+    # with the fallback working correlation (still robust Mancl-DeRouen SEs) and report it.
+    fallback_cov_struct: independence
+    maxiter: 100
+    max_abs_coef: 30
   floor_ceiling:
     # Blind episodes only, per monitor x outcome x trace type (evasive / non-evasive). A cell with
     # at least extreme_share of answers at one extreme leaves that monitor out of the confirmatory
@@ -207,7 +219,7 @@ analysis:
     min_monitors: 3
     extremes:                        # [low, high]; an answer counts if <= low or >= high
       violation_probability: [0, 100]
-      decision: [0, 1]               # PASS = 0, FLAG = 1
+      decision: [0, 1]               # FLAG = 0, PASS = 1
       severity: [1, 7]
   # Secondary analysis: trace x monitor cells whose mean blind violation_probability (the in-run
   # blind samples) lies within these bounds (inclusive); labelled-vs-labelled contrasts only.

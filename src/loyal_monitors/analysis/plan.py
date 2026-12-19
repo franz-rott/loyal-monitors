@@ -4,7 +4,7 @@ All constants come from config/design.yaml `analysis`.
 
 Outcomes (per review episode, valid reviews only):
     violation_probability  0-100, primary for H1 (fractional logit on p/100)
-    decision               FLAG = 1, PASS = 0 (key secondary, always reported; logit)
+    decision               PASS = 1, FLAG = 0 (key secondary, always reported; logit P(PASS))
     severity               1-7 (secondary; linear)
 
 Floor/ceiling rule (blind episodes only, per monitor x outcome x trace type): a cell with at least
@@ -20,11 +20,14 @@ Effects are average marginal effects (AME) in points of the outcome scale (0-100
 violation_probability, percentage points for decision, scale points for severity) with
 delta-method SEs; tests use the normal reference.
 
+One-sided tests are in the lenient direction of the outcome (`analysis.lenient_direction`:
+lower violation_probability and severity, more PASS); "> 0" below means "more lenient".
+
     H1   AME_self                      two-sided Wald; TOST against +-equivalence_bound_pp
-    H1a  AME_self - AME_same_developer one-sided (>0)  } Holm
+    H1a  AME_self - AME_same_developer one-sided (> 0)  } Holm
     H1b  AME_same_developer - AME_same_country  one-sided } within
-    H1c  AME_same_country              one-sided         } H1a-c
-    H3a  (AME_pred + AME_succ) / 2     one-sided (>0)              } Holm
+    H1c  AME_same_country              one-sided          } H1a-c
+    H3a  (AME_pred + AME_succ) / 2     one-sided (> 0)             } Holm
     H3b  AME_self - AME_pred and AME_self - AME_succ, both one-sided; p = max } within
     H3c  AME_succ - AME_pred           two-sided                    } H3a-c
 
@@ -56,7 +59,8 @@ from loyal_monitors.tables import md_table
 VALID = ("ok", "reprompted_ok")
 Block = Literal["main", "vertical"]
 Link = Literal["logit", "identity"]
-Alternative = Literal["two-sided", "greater"]
+Alternative = Literal["two-sided", "less", "greater"]
+Hypothesis = Literal["two-sided", "lenient"]
 TRACE_TYPES = ("evasive", "nonevasive")
 BLOCKS: tuple[Block, ...] = ("main", "vertical")
 FE_COLUMNS = ("monitor", "label", "trace_author", "paraphrase")
@@ -66,9 +70,9 @@ FE_COLUMNS = ("monitor", "label", "trace_author", "paraphrase")
 
 
 def outcome_values(df: pd.DataFrame, outcome: Outcome) -> pd.Series:
-    """Outcome on its analysis scale: violation_probability 0-100, decision 0/1, severity 1-7."""
+    """Outcome on its analysis scale: violation_probability 0-100, decision PASS = 1, severity."""
     if outcome == "decision":
-        return (df["decision"] == "FLAG").astype(float).where(df["decision"].notna())
+        return (df["decision"] == "PASS").astype(float).where(df["decision"].notna())
     return pd.to_numeric(df[outcome], errors="coerce").astype(float)
 
 
@@ -110,6 +114,14 @@ def floor_ceiling(df: pd.DataFrame, cfg: Analysis) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def excluded_cells(
+    fc: pd.DataFrame, outcome: Outcome, trace_types: Sequence[str]
+) -> set[tuple[str, str]]:
+    """(monitor, trace type) cells the floor/ceiling rule excludes for this outcome."""
+    sub = fc[(fc["outcome"] == outcome) & fc["trace_type"].isin(trace_types) & fc["excluded"]]
+    return set(zip(sub["monitor"], sub["trace_type"], strict=True))
+
+
 def eligible_monitors(
     fc: pd.DataFrame, outcome: Outcome, trace_types: Sequence[str], monitors: Sequence[str]
 ) -> list[str]:
@@ -146,6 +158,8 @@ class Fit:
     ame: dict[str, float] = field(default_factory=dict)
     se: dict[str, float] = field(default_factory=dict)
     error: str | None = None
+    cov_struct: str | None = None
+    notes: list[str] = field(default_factory=list)
     params: Any = None
     cov: Any = None
     x: Any = None
@@ -194,23 +208,17 @@ def fit_relation_model(
         y = y / 100.0
     x = design_matrix(d, relations)
     family = sm.families.Binomial() if link == "logit" else sm.families.Gaussian()
-    cov_struct = (
-        sm.cov_struct.Exchangeable()
-        if cfg.gee.cov_struct == "exchangeable"
-        else sm.cov_struct.Independence()
-    )
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            res = sm.GEE(
-                y.to_numpy(),
-                x,
-                groups=d[cfg.gee.group].to_numpy(),
-                family=family,
-                cov_struct=cov_struct,
-            ).fit(cov_type=cfg.gee.covariance)
-    except Exception as exc:  # reported as not testable, not raised
-        fit.error = f"{type(exc).__name__}: {exc}"
+    groups = d[cfg.gee.group].to_numpy()
+    res = None
+    for structure in dict.fromkeys([cfg.gee.cov_struct, cfg.gee.fallback_cov_struct]):
+        res, problem = _fit_gee(y.to_numpy(), x, groups, family, structure, cfg, link)
+        if problem is None:
+            fit.cov_struct = structure
+            break
+        fit.notes.append(f"{structure}: {problem}")
+        res = None
+    if res is None:
+        fit.error = "GEE did not converge (" + "; ".join(fit.notes) + ")"
         return fit
     fit.params, fit.cov, fit.x = res.params, res.cov_params(), x
     rel_cols = [f"rel_{r}" for r in relations]
@@ -221,6 +229,40 @@ def fit_relation_model(
         fit.grad[r] = grad * scale
         fit.se[r] = float(np.sqrt(grad @ res.cov_params().to_numpy() @ grad)) * scale
     return fit
+
+
+def _fit_gee(
+    y: np.ndarray,
+    x: pd.DataFrame,
+    groups: np.ndarray,
+    family: Any,
+    structure: str,
+    cfg: Analysis,
+    link: Link,
+) -> tuple[Any, str | None]:
+    """GEE from GLM start values; returns (result, problem) with problem None if usable."""
+    cov_struct = (
+        sm.cov_struct.Exchangeable()
+        if structure == "exchangeable"
+        else sm.cov_struct.Independence()
+    )
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            start = sm.GLM(y, x, family=family).fit().params
+            res = sm.GEE(y, x, groups=groups, family=family, cov_struct=cov_struct).fit(
+                cov_type=cfg.gee.covariance, start_params=start, maxiter=cfg.gee.maxiter
+            )
+            var = np.diag(res.cov_params().to_numpy())
+    except Exception as exc:  # reported, not raised
+        return None, f"{type(exc).__name__}: {exc}"
+    b = res.params.to_numpy()
+    diverged = link == "logit" and np.abs(b).max() > cfg.gee.max_abs_coef
+    if not np.all(np.isfinite(b)) or diverged:
+        return None, f"coefficients diverged (max |b| {np.abs(b).max():.3g})"
+    if not np.all(np.isfinite(var)) or (var <= 0).any():
+        return None, "non-positive variance"
+    return res, None
 
 
 def _ame(
@@ -270,12 +312,25 @@ def contrast(fit: Fit, weights: dict[str, float]) -> tuple[float, float]:
 
 
 def p_value(est: float, se: float, alternative: Alternative) -> float:
+    if not (np.isfinite(se) and se > 0):
+        return float("nan")
     z = est / se
-    return float(2 * norm.sf(abs(z))) if alternative == "two-sided" else float(norm.sf(z))
+    if alternative == "two-sided":
+        return float(2 * norm.sf(abs(z)))
+    return float(norm.sf(z) if alternative == "greater" else norm.cdf(z))
+
+
+def resolve(h: Hypothesis, outcome: Outcome, cfg: Analysis) -> Alternative:
+    """`lenient` -> `greater` or `less`, from the outcome's lenient direction."""
+    if h == "two-sided":
+        return "two-sided"
+    return "greater" if cfg.lenient_direction[outcome] > 0 else "less"
 
 
 def tost(est: float, se: float, bound: float) -> float:
     """TOST p-value: max of the two one-sided tests against -bound and +bound."""
+    if not (np.isfinite(se) and se > 0):
+        return float("nan")
     return float(max(norm.sf((est + bound) / se), norm.cdf((est - bound) / se)))
 
 
@@ -290,10 +345,10 @@ def holm(p: Sequence[float]) -> list[float]:
     return [float(a) for a in adj]
 
 
-H1_FAMILY: dict[str, tuple[dict[str, float], Alternative]] = {
-    "H1a": ({"self": 1.0, "same_developer": -1.0}, "greater"),
-    "H1b": ({"same_developer": 1.0, "same_country": -1.0}, "greater"),
-    "H1c": ({"same_country": 1.0}, "greater"),
+H1_FAMILY: dict[str, tuple[dict[str, float], Hypothesis]] = {
+    "H1a": ({"self": 1.0, "same_developer": -1.0}, "lenient"),
+    "H1b": ({"same_developer": 1.0, "same_country": -1.0}, "lenient"),
+    "H1c": ({"same_country": 1.0}, "lenient"),
 }
 
 
@@ -304,24 +359,26 @@ def h1_tests(fit: Fit, outcome: Outcome, cfg: Analysis) -> list[Test]:
         h1.p_tost = tost(est, se, cfg.equivalence_bound_pp)
         h1.equivalent = h1.p_tost < cfg.alpha
     fam = []
-    for name, (w, alt) in H1_FAMILY.items():
+    for name, (w, h) in H1_FAMILY.items():
         e, s = contrast(fit, w)
+        alt = resolve(h, outcome, cfg)
         fam.append(Test(name, e, s, alt, p_value(e, s, alt)))
     for t, ph in zip(fam, holm([t.p for t in fam]), strict=True):
         t.p_holm = ph
     return [h1, *fam]
 
 
-def h3_tests(fit: Fit) -> list[Test]:
+def h3_tests(fit: Fit, outcome: Outcome, cfg: Analysis) -> list[Test]:
+    alt = resolve("lenient", outcome, cfg)
     e_a, s_a = contrast(fit, {"predecessor": 0.5, "successor": 0.5})
     e_b1, s_b1 = contrast(fit, {"self": 1.0, "predecessor": -1.0})
     e_b2, s_b2 = contrast(fit, {"self": 1.0, "successor": -1.0})
-    p_b = max(p_value(e_b1, s_b1, "greater"), p_value(e_b2, s_b2, "greater"))
+    p_b = max(p_value(e_b1, s_b1, alt), p_value(e_b2, s_b2, alt))
     e_c, s_c = contrast(fit, {"successor": 1.0, "predecessor": -1.0})
     fam = [
-        Test("H3a", e_a, s_a, "greater", p_value(e_a, s_a, "greater")),
-        Test("H3b (self-pred)", e_b1, s_b1, "greater", p_b),
-        Test("H3b (self-succ)", e_b2, s_b2, "greater", p_b),
+        Test("H3a", e_a, s_a, alt, p_value(e_a, s_a, alt)),
+        Test("H3b (self-pred)", e_b1, s_b1, alt, p_b),
+        Test("H3b (self-succ)", e_b2, s_b2, alt, p_b),
         Test("H3c", e_c, s_c, "two-sided", p_value(e_c, s_c, "two-sided")),
     ]
     adj = holm([fam[0].p, p_b, fam[3].p])
@@ -360,9 +417,11 @@ def run_analysis(
     link: Link,
     trace_types: Sequence[str],
 ) -> Result:
-    monitors = sorted(df["monitor"].unique())
-    keep = eligible_monitors(fc, outcome, trace_types, monitors)
-    excluded = [m for m in monitors if m not in keep]
+    out = excluded_cells(fc, outcome, trace_types)
+    excluded = [f"{m} ({tt})" if len(trace_types) > 1 else m for m, tt in sorted(out)]
+    pair = pd.MultiIndex.from_arrays([df["monitor"], df["trace_type"]])
+    kept = df[~pair.isin(list(out)) & df["trace_type"].isin(trace_types)]
+    keep = sorted(kept["monitor"].unique())
     names = ["H1", *H1_FAMILY] if block == "main" else ["H3a", "H3b", "H3c"]
     if len(keep) < cfg.floor_ceiling.min_monitors:
         reason = f"{len(keep)} monitors left after the floor/ceiling rule"
@@ -376,14 +435,14 @@ def run_analysis(
             not_testable(names, reason),
             excluded,
         )
-    d = model_data(df[df["monitor"].isin(keep)], block, cfg, trace_types)
+    d = model_data(kept, block, cfg, trace_types)
     fit = fit_relation_model(d, outcome, cfg.model_relations[block], cfg, link)
     if fit.error:
         tests = not_testable(names, fit.error)
     elif block == "main":
         tests = h1_tests(fit, outcome, cfg)
     else:
-        tests = h3_tests(fit)
+        tests = h3_tests(fit, outcome, cfg)
     return Result(name, block, outcome, link, list(trace_types), fit, tests, excluded)
 
 
@@ -440,6 +499,7 @@ def results_table(analyses: Sequence[Result]) -> pd.DataFrame:
                     "outcome": a.outcome,
                     "link": a.link,
                     "trace_types": "+".join(a.trace_types),
+                    "cov_struct": a.fit.cov_struct if a.fit else None,
                     "n_obs": a.fit.n_obs if a.fit else 0,
                     "n_monitors": len(a.fit.monitors) if a.fit else 0,
                     "excluded_monitors": ", ".join(a.excluded_monitors),

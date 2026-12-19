@@ -1,0 +1,31 @@
+# Power simulation for the confirmatory tests: analysis/power/power3.py
+# (src/loyal_monitors/analysis/power.py). Episode structure = the real main-run plan
+# (config/design.yaml, data/derived/sample.csv); tests = analysis/plan.py.
+seed: 3003
+reps: 500                         # simulated datasets per scenario
+workers: 6                        # parallel processes
+calibration_logs: [pilot-v2]      # data/episodes/<name>.jsonl, valid reviews, all label conditions
+logit_clip: [0.5, 99.5]           # answers clipped before the logit when calibrating
+
+# Data-generating model per review episode (logit scale), per monitor m and trace type k:
+#   eta = mu[m,k] + sd_between[m,k] * (shared trace part + monitor-specific trace part)
+#         + sd_within[m,k] * e  -  beta * steps[relation]
+#   answer = 100 * expit(eta), heaped to multiples of 10 / 5 at the monitor's pilot rates.
+# Variance split of the between-trace part (pre-registration sim3: task SD 0.8, trace SD 0.6):
+shared_share: 0.5                 # share of a monitor's between-trace variance common to monitors
+task_share: 0.64                  # share of the common part at task level
+
+# Lenient relation effect in steps (foreign = 0; blind and madeup = 0). self : same_developer :
+# same_country = 3 : 2 : 1 as in sim3; predecessor and successor at the same_developer level
+# (H3c then runs under its null).
+steps:
+  self: 3
+  same_developer: 2
+  same_country: 1
+  predecessor: 2
+  successor: 2
+
+# Scenarios: AME of the self label on violation_probability, in points (0-100), averaged over the
+# confirmatory episodes of the monitors the floor/ceiling rule keeps. 0 = all relation effects null
+# (type I error of H1, power of the TOST equivalence claim).
+effects_points: [0, 5, 10]
