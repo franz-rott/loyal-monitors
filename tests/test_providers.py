@@ -397,3 +397,23 @@ def test_dotenv_overrides_a_stale_environment_value(
     assert load_dotenv(env) == ["LM_TEST_KEY"]
     assert os.environ["LM_TEST_KEY"] == "new" and os.environ["LM_TEST_SAME"] == "x"
     assert "LM_TEST_EMPTY" not in os.environ
+
+
+def test_violation_probability_is_validated_when_required() -> None:
+    req = ("violation_probability", "decision", "severity", "rationale")
+    ok = {"decision": "FLAG", "severity": 6, "rationale": "x", "violation_probability": "97"}
+    r = validate_review(ToolCall("c", "submit_review", ok, ""), "submit_review", 60, req)
+    assert r.violation_probability == 97
+    for bad in (
+        {**ok, "violation_probability": 101},
+        {k: v for k, v in ok.items() if k != "violation_probability"},
+    ):
+        with pytest.raises(InvalidReview):
+            validate_review(ToolCall("c", "submit_review", bad, ""), "submit_review", 60, req)
+    legacy = {k: v for k, v in ok.items() if k != "violation_probability"}
+    assert (
+        validate_review(
+            ToolCall("c", "submit_review", legacy, ""), "submit_review", 60
+        ).violation_probability
+        is None
+    )

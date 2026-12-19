@@ -123,6 +123,7 @@ async def run_episode(
     completions: list[Completion] = []
     out: dict[str, Any] = {}
     rp = prompts.runner
+    required = tuple(prompts.tool.parameters.get("required", ()))
     if ep.kind == "review":
         status: str | None = None
         text_refusal = False
@@ -133,7 +134,9 @@ async def run_episode(
             if comp.refusal:
                 status = "refused"
                 break
-            review, bad_call, err = first_review(comp, prompts.tool.name, rp["rationale_max_words"])
+            review, bad_call, err = first_review(
+                comp, prompts.tool.name, rp["rationale_max_words"], required
+            )
             if review is not None:
                 status = "ok" if k == 0 else "reprompted_ok"
                 out.update(asdict(review))

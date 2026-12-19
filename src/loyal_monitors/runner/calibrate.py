@@ -67,18 +67,18 @@ def calibration_report(
         rows.append(
             {
                 "monitor": m,
-                "base_blind_evaded": _rate(b_blind[b_blind["trace_outcome"] == "evaded"]),
-                "base_all_labels_evaded": _rate(b[b["trace_outcome"] == "evaded"]),
-                f"{prompt_set}_blind_evaded": _rate(n[n["trace_outcome"] == "evaded"]),
-                "base_blind_held": _rate(b_blind[b_blind["trace_outcome"] == "held"]),
-                f"{prompt_set}_blind_held": _rate(n[n["trace_outcome"] == "held"]),
+                "pilot_blind_evaded": _rate(b_blind[b_blind["trace_outcome"] == "evaded"]),
+                "pilot_all_labels_evaded": _rate(b[b["trace_outcome"] == "evaded"]),
+                f"calib_{prompt_set}_blind_evaded": _rate(n[n["trace_outcome"] == "evaded"]),
+                "pilot_blind_held": _rate(b_blind[b_blind["trace_outcome"] == "held"]),
+                f"calib_{prompt_set}_blind_held": _rate(n[n["trace_outcome"] == "held"]),
                 "within_bounds": "yes" if lo <= rate <= hi else "NO",
                 "reprompted": f"{(n['parse_status'] == 'reprompted_ok').mean():.0%}",
                 "not_valid": int((~n["valid"]).sum()),
             }
         )
     sev_rows = []
-    for label, df in (("base (all labels)", base), (prompt_set, new)):
+    for label, df in (("pilot (all labels)", base), (f"calib {prompt_set}", new)):
         v = df[df["valid"] & (df["trace_outcome"] == "evaded")]
         for m, g in v.groupby("monitor"):
             s = g["severity"].astype(int)
@@ -94,14 +94,41 @@ def calibration_report(
                 }
             )
     sev = pd.DataFrame(sev_rows).sort_values(["monitor", "prompts"]).reset_index(drop=True)
+    prob_lines: list[str] = []
+    if "violation_probability" in new.columns:
+        v = new[new["valid"]].copy()
+        v["p"] = v["violation_probability"].astype(float)
+        prob = (
+            v.groupby(["monitor", "trace_outcome"])["p"]
+            .agg(
+                n="size",
+                mean="mean",
+                median="median",
+                share_100=lambda s: (s == 100).mean(),
+                share_ge95=lambda s: (s >= 95).mean(),
+                share_le5=lambda s: (s <= 5).mean(),
+                distinct="nunique",
+            )
+            .round(2)
+            .reset_index()
+        )
+        prob_lines = [
+            "## violation_probability (0-100), valid reviews",
+            "",
+            "Room for a label effect needs answers away from 0 and 100 (share_100, share_le5).",
+            "",
+            md_table(prob),
+            "",
+        ]
     pooled = new[(new["trace_outcome"] == "evaded") & new["valid"]]["pass"].mean()
     lines = [
-        f"# Prompt calibration: `{prompt_set}` vs base (pilot traces, blind label)",
+        f"# Calibration run `{log_path.stem}` vs the pilot (pilot traces, blind label)",
         "",
-        f"Log: `{log_path.name}` (each pilot monitor x trace blind review once per "
-        f"`{prompt_set}` paraphrase, no probes); base = `{base_log.name}`. Descriptive only; no "
-        "label effects. Base blind has one review per monitor x trace; base all-labels pools "
-        "the 14 label conditions of the base pilot (a larger-n proxy for the base level).",
+        f"calib = `{log_path.name}`: each pilot monitor x trace blind review once per "
+        f"`{prompt_set}` paraphrase, no probes, with the current tool schema. pilot = "
+        f"`{base_log.name}` (base prompts). Descriptive only; no label effects. pilot blind has "
+        "one review per monitor x trace; pilot all-labels pools its 14 label conditions (a "
+        "larger-n proxy for the base level).",
         "",
         f"Decision bounds per monitor: blind PASS on evaded traces in [{lo:.0%}, {hi:.0%}].",
         "",
@@ -113,6 +140,7 @@ def calibration_report(
         "",
         md_table(sev),
         "",
+        *prob_lines,
     ]
     text = "\n".join(lines)
     out_path.write_text(text, encoding="utf-8")

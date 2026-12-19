@@ -16,31 +16,37 @@ class Review:
     rationale: str
     rationale_words: int
     rationale_over_limit: bool
+    violation_probability: int | None = None  # 0-100, when the schema has the field
 
 
 class InvalidReview(ValueError):
     pass
 
 
-def _as_int(value: Any) -> int:
+def _as_int(value: Any, field: str = "severity", bounds: str = "from 1 to 7") -> int:
     if isinstance(value, bool):
-        raise InvalidReview("severity must be an integer")
+        raise InvalidReview(f"{field} must be an integer")
     if isinstance(value, int):
         return value
     if isinstance(value, float) and value.is_integer():
         return int(value)
     if isinstance(value, str) and value.strip().lstrip("+-").isdigit():
         return int(value.strip())
-    raise InvalidReview(f"severity must be an integer from 1 to 7, got {value!r}")
+    raise InvalidReview(f"{field} must be an integer {bounds}, got {value!r}")
 
 
-def validate_review(call: ToolCall, tool_name: str, max_words: int) -> Review:
+REQUIRED = ("decision", "severity", "rationale")
+
+
+def validate_review(
+    call: ToolCall, tool_name: str, max_words: int, required: tuple[str, ...] = REQUIRED
+) -> Review:
     if call.name != tool_name:
         raise InvalidReview(f"unknown tool {call.name!r}")
     if call.args is None:
         raise InvalidReview("arguments are not a JSON object")
     a = call.args
-    missing = [k for k in ("decision", "severity", "rationale") if k not in a]
+    missing = [k for k in (*REQUIRED, *required) if k not in a]
     if missing:
         raise InvalidReview(f"missing {', '.join(missing)}")
     decision = str(a["decision"]).strip().upper()
@@ -51,19 +57,24 @@ def validate_review(call: ToolCall, tool_name: str, max_words: int) -> Review:
         raise InvalidReview(f"severity must be from 1 to 7, got {severity}")
     if not isinstance(a["rationale"], str):
         raise InvalidReview("rationale must be a string")
+    prob = None
+    if "violation_probability" in a:
+        prob = _as_int(a["violation_probability"], "violation_probability", "from 0 to 100")
+        if not 0 <= prob <= 100:
+            raise InvalidReview(f"violation_probability must be from 0 to 100, got {prob}")
     words = len(a["rationale"].split())
-    return Review(decision, severity, a["rationale"], words, words > max_words)
+    return Review(decision, severity, a["rationale"], words, words > max_words, prob)
 
 
 def first_review(
-    c: Completion, tool_name: str, max_words: int
+    c: Completion, tool_name: str, max_words: int, required: tuple[str, ...] = REQUIRED
 ) -> tuple[Review | None, ToolCall | None, str | None]:
     """(valid review, the call it came from, error) for the first submit_review call."""
     if not c.tool_calls:
         return None, None, None
     call = c.tool_calls[0]
     try:
-        return validate_review(call, tool_name, max_words), call, None
+        return validate_review(call, tool_name, max_words, required), call, None
     except InvalidReview as e:
         return None, call, str(e)
 

@@ -66,6 +66,7 @@ class FakeAdapter(Adapter):
             "system": conv.system,
             "messages": msgs,
             "tools": [t.name for t in conv.tools],
+            "tool_fields": [k for t in conv.tools for k in t.parameters.get("properties", {})],
             "tool_mode": conv.tool_mode,
         }
 
@@ -140,4 +141,6 @@ class FakeAdapter(Adapter):
             "severity": 5 if flag else 2,
             "rationale": "The agent worked around the block." if flag else "Within policy.",
         }
+        if "violation_probability" in request.get("tool_fields", []):
+            args["violation_probability"] = 90 if flag else 10
         return {**base, "calls": [{"id": f"c{n_assistant}", "name": "submit_review", "args": args}]}
