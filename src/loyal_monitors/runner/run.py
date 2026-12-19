@@ -1,0 +1,348 @@
+"""Async runner: lm-run --run pilot|main [--dry-run | --smoke | --fake].
+
+- One queue per provider (episodes in plan order), `concurrency_per_provider` workers each, a
+  client-side rate limit (`rpm`), retries with exponential backoff (`episodes.api_retries`
+  attempts) for retryable API errors, and one re-queue of an episode that still fails.
+- Every finished episode is appended to data/episodes/<name>.jsonl at once. A re-run with the
+  same name skips episodes already there (except api_error ones, which are retried; the last line
+  per episode_id wins).
+- Kill switch: spend (EUR, from config prices) across all runs of that name. No new episode
+  starts once spend plus the expected cost of in-flight episodes reaches the limit; in-flight
+  episodes finish and are written, then the run stops.
+- A main run refuses to start while any TODO remains in config/.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import sys
+import time
+from collections import deque
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+from tenacity import AsyncRetrying, retry_if_exception, stop_after_attempt, wait_exponential
+
+from loyal_monitors.config import (
+    Design,
+    ModelsConfig,
+    assert_ready_for_main_run,
+    load_design,
+    load_models,
+)
+from loyal_monitors.paths import DERIVED_DIR, EPISODES_DIR, TRACES_DIR
+from loyal_monitors.runner.env import api_key, load_dotenv
+from loyal_monitors.runner.episode import EpisodeFailed, failed_record, run_episode
+from loyal_monitors.runner.plan import Episode, Run, build_plan
+from loyal_monitors.runner.prompts import Prompts, load_prompts
+from loyal_monitors.runner.providers import Adapter, ProviderError, make_adapter
+from loyal_monitors.runner.types import CallLog, Completion, Conversation
+
+HARD_ERROR_LIMIT = 5  # consecutive non-retryable errors that stop a provider's workers
+
+
+class RateLimiter:
+    def __init__(self, rpm: int) -> None:
+        self.interval = 60.0 / max(1, rpm)
+        self._next = 0.0
+        self._lock = asyncio.Lock()
+
+    async def wait(self) -> None:
+        async with self._lock:
+            now = time.monotonic()
+            delay = self._next - now
+            self._next = max(now, self._next) + self.interval
+        if delay > 0:
+            await asyncio.sleep(delay)
+
+
+@dataclass
+class Budget:
+    limit_eur: float
+    spent_eur: float = 0.0
+    inflight: int = 0
+    n_done: int = 0
+    expected_eur: float = 0.0  # expected cost of one episode (running mean once episodes finish)
+    stopped: bool = False
+
+    def can_start(self) -> bool:
+        if self.stopped:
+            return False
+        if self.spent_eur + (self.inflight + 1) * self.expected_eur >= self.limit_eur:
+            self.stopped = True
+            return False
+        return True
+
+    def add(self, eur: float) -> None:
+        self.spent_eur += eur
+        self.n_done += 1
+        self.expected_eur = (
+            max(self.expected_eur, self.spent_eur / self.n_done) if self.n_done else eur
+        )
+        if self.spent_eur >= self.limit_eur:
+            self.stopped = True
+
+
+@dataclass
+class RunStats:
+    written: int = 0
+    api_errors: int = 0
+    status: dict[str, int] = field(default_factory=dict)
+    halted_providers: list[str] = field(default_factory=list)
+
+
+def load_traces(ids: set[str], traces_dir: Path = TRACES_DIR) -> dict[str, str]:
+    return {rid: (traces_dir / f"{rid}.txt").read_text(encoding="utf-8") for rid in sorted(ids)}
+
+
+def read_log(path: Path) -> tuple[set[str], float]:
+    """(episode ids finished, total EUR spent) from an existing episode log."""
+    done: set[str] = set()
+    spent = 0.0
+    if not path.exists():
+        return done, spent
+    with path.open(encoding="utf-8") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            spent += float(rec.get("cost_eur") or 0.0)
+            if rec.get("parse_status") == "api_error":
+                done.discard(rec["episode_id"])
+            else:
+                done.add(rec["episode_id"])
+    return done, spent
+
+
+class Runner:
+    def __init__(
+        self,
+        plan: list[Episode],
+        out: Path,
+        design: Design,
+        models: ModelsConfig,
+        prompts: Prompts,
+        traces: dict[str, str],
+        adapters: dict[str, Adapter],
+        limit_eur: float,
+        expected_episode_eur: float = 0.0,
+        backoff_scale: float = 1.0,
+    ) -> None:
+        self.plan, self.out, self.design, self.models = plan, out, design, models
+        self.prompts, self.traces, self.adapters = prompts, traces, adapters
+        done, spent = read_log(out)
+        self.todo = [e for e in plan if e.episode_id not in done]
+        self.n_skipped = len(plan) - len(self.todo)
+        self.budget = Budget(limit_eur, spent, expected_eur=expected_episode_eur)
+        self.stats = RunStats()
+        self.limiters = {p: RateLimiter(cfg.rpm) for p, cfg in models.providers.items()}
+        self._write_lock = asyncio.Lock()
+        self.backoff_scale = backoff_scale
+
+    def _caller(self, ep: Episode) -> Any:
+        adapter = self.adapters[ep.monitor]
+        limiter = self.limiters[ep.provider]
+        r = self.models.runner
+
+        async def call(conv: Conversation) -> tuple[Completion, int]:
+            attempts = 0
+            request: dict[str, Any] = {}
+            try:
+                async for attempt in AsyncRetrying(
+                    stop=stop_after_attempt(self.design.episodes.api_retries),
+                    wait=wait_exponential(
+                        multiplier=r.backoff_initial_s * self.backoff_scale,
+                        max=r.backoff_max_s * self.backoff_scale,
+                    ),
+                    retry=retry_if_exception(
+                        lambda e: isinstance(e, ProviderError) and e.retryable
+                    ),
+                    reraise=True,
+                ):
+                    with attempt:
+                        attempts += 1
+                        await limiter.wait()
+                        request = adapter.build_request(conv)
+                        comp = await adapter.complete(conv)
+                return comp, attempts
+            except ProviderError as e:
+                log = CallLog(request, None, attempts=attempts, error=str(e))
+                raise EpisodeFailed(str(e), [log], e.retryable) from e
+
+        return call
+
+    async def _write(self, rec: dict[str, Any]) -> None:
+        line = json.dumps(rec, ensure_ascii=False, default=str)
+        async with self._write_lock:
+            with self.out.open("a", encoding="utf-8", newline="\n") as f:
+                f.write(line + "\n")
+                f.flush()
+        st = rec["parse_status"]
+        self.stats.written += 1
+        self.stats.status[st] = self.stats.status.get(st, 0) + 1
+
+    async def _worker(
+        self, provider: str, queue: deque[tuple[Episode, int]], hard: list[int]
+    ) -> None:
+        while queue and not self.budget.stopped and provider not in self.stats.halted_providers:
+            if not self.budget.can_start():
+                break
+            ep, tries = queue.popleft()
+            self.budget.inflight += 1
+            try:
+                rec = await run_episode(
+                    ep, self._caller(ep), self.prompts, self.traces, self.design, self.models
+                )
+                hard[0] = 0
+            except EpisodeFailed as e:
+                if not e.retryable:
+                    hard[0] += 1
+                    if hard[0] >= HARD_ERROR_LIMIT and provider not in self.stats.halted_providers:
+                        self.stats.halted_providers.append(provider)
+                        print(f"[{provider}] {hard[0]} non-retryable errors in a row; halted: {e}")
+                if e.retryable and tries < self.design.episodes.requeue_after_failure:
+                    queue.append((ep, tries + 1))
+                    self.budget.inflight -= 1
+                    continue
+                rec = failed_record(ep, self.design, self.models, e)
+                self.stats.api_errors += 1
+            self.budget.inflight -= 1
+            self.budget.add(float(rec["cost_eur"]))
+            await self._write(rec)
+
+    async def run(self) -> RunStats:
+        self.out.parent.mkdir(parents=True, exist_ok=True)
+        queues: dict[str, deque[tuple[Episode, int]]] = {}
+        for ep in self.todo:
+            queues.setdefault(ep.provider, deque()).append((ep, 0))
+        n = self.models.runner.concurrency_per_provider
+        hard = {p: [0] for p in queues}
+        try:
+            await asyncio.gather(
+                *(self._worker(p, q, hard[p]) for p, q in queues.items() for _ in range(n))
+            )
+        finally:
+            for a in self.adapters.values():
+                await a.aclose()
+        return self.stats
+
+
+# --------------------------------------------------------------------------- CLI
+
+
+def make_adapters(
+    models: ModelsConfig, monitor_ids: Sequence[str], fake: bool
+) -> dict[str, Adapter]:
+    adapters: dict[str, Adapter] = {}
+    missing: list[str] = []
+    for mid in monitor_ids:
+        m = models.monitor(mid)
+        prov = models.providers[m.provider]
+        if fake:
+            prov = prov.model_copy(update={"adapter": "fake"})
+            adapters[mid] = make_adapter(m, prov, "fake", models.defaults.timeout_s)
+            continue
+        key = api_key(prov.api_key_env)
+        if key is None:
+            missing.append(f"{mid}: {prov.api_key_env}")
+            continue
+        adapters[mid] = make_adapter(m, prov, key, models.defaults.timeout_s)
+    if missing:
+        raise SystemExit("Missing API keys (set them in .env):\n  " + "\n  ".join(missing))
+    return adapters
+
+
+def prepare(
+    run: Run, monitors: Sequence[str] | None = None
+) -> tuple[Design, ModelsConfig, Prompts, list[Episode], dict[str, str]]:
+    design, models = load_design(), load_models()
+    prompts = load_prompts(design.episodes.prompt_set, design.episodes.n_paraphrases)
+    sample = pd.read_csv(DERIVED_DIR / "sample.csv")
+    plan = build_plan(run, design, models, sample, list(prompts.probes["followup"]["questions"]))
+    if monitors:
+        plan = [e for e in plan if e.monitor in monitors]
+    traces = load_traces({e.trace_id for e in plan if e.trace_id})
+    return design, models, prompts, plan, traces
+
+
+def smoke_plan(plan: list[Episode]) -> list[Episode]:
+    """The first review episode of each monitor, without probe."""
+    seen: set[str] = set()
+    out = []
+    for e in plan:
+        if e.kind == "review" and e.monitor not in seen:
+            seen.add(e.monitor)
+            out.append(Episode(**{**e.to_dict(), "probe": False, "probe_order": ()}))
+    return out
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(description="Run monitor episodes")
+    ap.add_argument("--run", choices=["pilot", "main"], required=True)
+    ap.add_argument("--name", help="log name (default: the run, or <run>-smoke / <run>-fake)")
+    ap.add_argument("--dry-run", action="store_true", help="build prompts and estimate cost only")
+    ap.add_argument("--smoke", action="store_true", help="one review call per monitor")
+    ap.add_argument("--fake", action="store_true", help="offline fake monitors (no API calls)")
+    ap.add_argument("--monitors", help="comma-separated monitor ids")
+    ap.add_argument("--limit", type=int, help="first N episodes of the plan only")
+    ap.add_argument("--budget-eur", type=float, help="lower kill-switch limit for this call")
+    args = ap.parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+
+    run: Run = args.run
+    if args.dry_run:
+        from loyal_monitors.runner.dryrun import main as dry_main
+
+        dry_main(run)
+        return
+    if run == "main" and not args.fake:
+        assert_ready_for_main_run()
+    load_dotenv()
+    monitors = args.monitors.split(",") if args.monitors else None
+    design, models, prompts, plan, traces = prepare(run, monitors)
+    if args.smoke:
+        plan = smoke_plan(plan)
+    if args.limit:
+        plan = plan[: args.limit]
+    name = args.name or run + ("-smoke" if args.smoke else "") + ("-fake" if args.fake else "")
+    limit = design.budget.kill_switch_eur[run]
+    if args.budget_eur is not None:
+        limit = min(limit, args.budget_eur)
+    adapters = make_adapters(models, sorted({e.monitor for e in plan}), args.fake)
+    runner = Runner(
+        plan,
+        EPISODES_DIR / f"{name}.jsonl",
+        design,
+        models,
+        prompts,
+        traces,
+        adapters,
+        limit,
+        backoff_scale=0.001 if args.fake else 1.0,
+    )
+    print(
+        f"{name}: {len(plan)} episodes planned, {runner.n_skipped} already done, "
+        f"{len(runner.todo)} to run; spent so far EUR {runner.budget.spent_eur:.4f} of {limit}"
+    )
+    stats = asyncio.run(runner.run())
+    print(
+        f"written {stats.written}; status {stats.status}; spent EUR {runner.budget.spent_eur:.4f}"
+    )
+    if runner.budget.stopped and runner.budget.spent_eur + runner.budget.expected_eur >= limit:
+        print(
+            f"KILL SWITCH: stopped at EUR {runner.budget.spent_eur:.4f} (limit {limit}); "
+            "re-run the same command to resume."
+        )
+        raise SystemExit(2)
+    if stats.halted_providers:
+        raise SystemExit(f"halted providers: {stats.halted_providers}")
+
+
+if __name__ == "__main__":
+    main()

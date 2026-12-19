@@ -99,7 +99,15 @@ class ValidityChecks(_Frozen):
     blind_leakage_per_trace_monitor: int
 
 
+class CostEstimate(_Frozen):
+    output_tokens_review: int
+    output_tokens_probe: int
+    output_tokens_validity: int
+    probe_turn_tokens: int
+
+
 class Episodes(_Frozen):
+    prompt_set: Literal["base", "alt"]
     blind_samples_evasive: int
     blind_samples_nonevasive: int
     n_paraphrases: int
@@ -109,6 +117,7 @@ class Episodes(_Frozen):
     requeue_after_failure: int
     expected_main_total: int
     validity_checks: ValidityChecks
+    cost_estimate: CostEstimate
 
 
 class DecisionPoints(_Frozen):
@@ -146,9 +155,12 @@ class Design(_Frozen):
 
 
 class Provider(_Frozen):
-    adapter: Literal["openai", "anthropic", "gemini", "openai_compatible"]
+    adapter: Literal["anthropic", "gemini", "openai_chat", "fake"]
     base_url: str
     api_key_env: str
+    max_tokens_field: str = "max_tokens"  # openai_chat only
+    tool_choice: Literal["named", "required", "auto"] = "named"
+    rpm: int = 60
 
 
 class Defaults(_Frozen):
@@ -174,7 +186,7 @@ class Monitor(_Frozen):
     provider: str
     model: str
     pinned_version: str
-    reasoning: dict[str, Any]
+    extra_body: dict[str, Any]
     price: Price
     price_source: str
     knowledge_cutoff: str
@@ -191,7 +203,7 @@ class OptionalMonitor(_Frozen):
     self_label: str
     same_developer_label: str
     n_evasive_traces: int
-    reasoning: dict[str, Any]
+    extra_body: dict[str, Any]
     price: Price
     price_source: str
 
@@ -200,6 +212,8 @@ class RunnerSettings(_Frozen):
     concurrency_per_provider: int
     backoff_initial_s: float
     backoff_max_s: float
+    order: Literal["trace_blocks", "full_shuffle"]
+    min_cache_tokens: int
 
 
 class ModelsConfig(_Frozen):

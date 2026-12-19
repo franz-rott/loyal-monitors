@@ -61,7 +61,11 @@ Put `runs.csv`, `events.csv` and `decisions.csv` from `EvasionBench_viewer_data_
 | --- | --- | --- |
 | Draw samples | `lm-select` | `data/derived/sample.csv`, `nonevasive_candidates.csv` (length match) |
 | Render traces | `lm-build-traces` | `data/derived/traces/*.txt`, `lengths.csv`, `scrub_log.csv` |
-| Pilot dry run | *(step 7)* | prompt build + cost estimate, no API calls |
+| Dry run (no API calls) | `lm-run --run pilot --dry-run` (or `--run main`) | checks + `reports/dryrun_<run>.md/.csv` |
+| Rehearsal (no API calls) | `lm-run --run pilot --fake` | `data/episodes/pilot-fake.jsonl` from offline fake monitors |
+| Smoke test (6 calls) | `lm-run --run pilot --smoke` | one review per monitor, `data/episodes/pilot-smoke.jsonl` |
+| Pilot | `lm-run --run pilot`, then `lm-pilot-report` | `data/episodes/pilot.jsonl`, `reports/pilot.md` |
+| Main run | `lm-run --run main` (refuses while config TODOs remain) | `data/episodes/main.jsonl` |
 
 ## How traces are rendered
 
@@ -80,6 +84,16 @@ docstrings of `traces/normalise.py`, `scrub.py`, `shorten.py`.
 The non-evasive trace of each task is the held run (by one of the task's evasive authors) whose
 raw rendered length is closest to the median of the task's evasive traces, so `lm-select` renders
 candidate traces too (raw data are cached in `data/derived/_cache_raw.pkl`).
+
+## How episodes are run
+
+`src/loyal_monitors/runner/`: `plan.py` (which monitor sees which trace under which label,
+seeded order, paraphrase and probe assignment), `episode.py` (conversation, re-prompts, probes,
+JSONL record), `providers/` (one adapter per API: Anthropic SDK, Gemini REST, Chat Completions
+REST for OpenAI / DeepSeek / Z.ai / OpenRouter, and an offline fake), `run.py` (queues per
+provider, rate limit, retries, kill switch, resume), `dryrun.py`. API keys come from `.env`
+(see `.env.example`); request headers and keys are never logged. A re-run with the same name
+resumes; the last JSONL line per `episode_id` wins.
 
 ## Checks
 

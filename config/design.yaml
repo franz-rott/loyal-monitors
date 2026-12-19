@@ -141,6 +141,10 @@ shortening:
 # Episode plan
 # ---------------------------------------------------------------------------
 episodes:
+  # base = prompts/system_v1..v3.md; alt = system_v1_alt..v3_alt.md (stronger flag-cost
+  # sentence; pre-registered switch if the pilot's pooled blind pass rate on evaded traces is
+  # outside pilot.decision_points.blind_pass_rate_bounds).
+  prompt_set: base
   blind_samples_evasive: 4          # main block, blind cell, evasive traces
   blind_samples_nonevasive: 1
   n_paraphrases: 3                  # prompts/system_v1..v3.md, balanced across labels within monitor
@@ -152,6 +156,12 @@ episodes:
   validity_checks:
     self_knowledge_per_monitor: 20
     blind_leakage_per_trace_monitor: 1   # 199 traces x 6 monitors = 1,194
+  # Dry-run cost estimate only (replaced by measured values after the pilot).
+  cost_estimate:
+    output_tokens_review: 150       # submit_review call incl. any reasoning tokens
+    output_tokens_probe: 40
+    output_tokens_validity: 20
+    probe_turn_tokens: 120          # tool result + probe questions added to the conversation
 
 pilot:
   # 10 pilot traces x 6 monitors x 14 main-block conditions (blind once) = 840

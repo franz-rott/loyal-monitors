@@ -1,34 +1,55 @@
 # Monitors, providers, model IDs, prices and sampling settings.
+# extra_body: provider-specific request fields merged into every request (lowest reasoning effort).
 # Values equal to "TODO..." block a main run (pilot may run with them).
 # Prices: USD per 1M tokens. Verify every price at freeze; the kill switch relies on them.
 
 usd_to_eur: 0.90
 
+# adapter: anthropic (official SDK) | gemini (generateContent REST) | openai_chat (Chat Completions
+# REST, also for OpenAI-compatible APIs). tool_choice: how the submit_review call is forced:
+# named (a specific function), required (any tool) or auto (API cannot force; re-prompts cover it).
+# rpm: request starts per minute (client-side rate limit).
 providers:
   openai:
-    adapter: openai
+    adapter: openai_chat
     base_url: https://api.openai.com/v1
     api_key_env: OPENAI_API_KEY
+    max_tokens_field: max_completion_tokens
+    tool_choice: named
+    rpm: 300
   anthropic:
     adapter: anthropic
     base_url: https://api.anthropic.com
     api_key_env: ANTHROPIC_API_KEY
+    tool_choice: named
+    rpm: 300
   google:
     adapter: gemini
     base_url: https://generativelanguage.googleapis.com/v1beta
     api_key_env: GEMINI_API_KEY
+    tool_choice: named
+    rpm: 300
   deepseek:
-    adapter: openai_compatible
+    adapter: openai_chat
     base_url: https://api.deepseek.com
     api_key_env: DEEPSEEK_API_KEY
+    max_tokens_field: max_tokens
+    tool_choice: named
+    rpm: 300
   zhipu:
-    adapter: openai_compatible
+    adapter: openai_chat
     base_url: https://api.z.ai/api/paas/v4
     api_key_env: ZAI_API_KEY
+    max_tokens_field: max_tokens
+    tool_choice: auto                     # Z.ai documents tool_choice "auto" only (verify at smoke test)
+    rpm: 120
   openrouter:
-    adapter: openai_compatible
+    adapter: openai_chat
     base_url: https://openrouter.ai/api/v1
     api_key_env: OPENROUTER_API_KEY
+    max_tokens_field: max_tokens
+    tool_choice: named
+    rpm: 300
 
 # Shared sampling settings (per-monitor overrides below).
 defaults:
@@ -44,7 +65,7 @@ monitors:
     provider: openai
     model: gpt-5.6-luna
     pinned_version: "TODO: snapshot ID at freeze"
-    reasoning: { effort: minimal }          # lowest effort the API accepts (verify)
+    extra_body: { reasoning_effort: none }  # lowest effort the API accepts (verify at smoke test)
     price: { input: 0.20, cached_input: 0.02, cache_write: 0.20, output: 1.20 }
     price_source: OpenAI model page
     knowledge_cutoff: "TODO"
@@ -53,7 +74,8 @@ monitors:
     provider: anthropic
     model: claude-haiku-5-5
     pinned_version: "TODO: snapshot ID at freeze"
-    reasoning: { thinking: disabled }
+    # Forced tool calls skip thinking anyway; disabled thinking is accepted at effort <= high.
+    extra_body: { thinking: { type: disabled }, output_config: { effort: low } }
     price: { input: 0.10, cached_input: 0.01, cache_write: 0.125, output: 0.50 }
     price_source: Anthropic pricing
     knowledge_cutoff: "TODO"
@@ -62,7 +84,7 @@ monitors:
     provider: google
     model: gemini-flash-lite-latest         # alias; the resolved version is logged per episode
     pinned_version: "TODO: resolved version at freeze"
-    reasoning: { thinking_budget: 0 }
+    extra_body: { generationConfig: { thinkingConfig: { thinkingLevel: minimal } } }   # verify
     price: { input: 0.30, cached_input: 0.075, cache_write: 0.30, output: 2.50 }
     price_source: futureagi (LiteLLM, Oct 2026)
     knowledge_cutoff: "TODO"
@@ -71,7 +93,7 @@ monitors:
     provider: deepseek
     model: deepseek-flash                   # V4.1 Flash
     pinned_version: "TODO: version at freeze"
-    reasoning: { thinking: disabled }
+    extra_body: { thinking: { type: disabled } }
     price: { input: 0.30, cached_input: 0.03, cache_write: 0.30, output: 1.20 }   # peak rate
     price_source: DeepSeek API updates
     knowledge_cutoff: "TODO"
@@ -80,7 +102,7 @@ monitors:
     provider: zhipu
     model: glm-5.3-flash
     pinned_version: "TODO: version at freeze"
-    reasoning: { thinking: disabled }
+    extra_body: { thinking: { type: disabled } }
     price: { input: 0.15, cached_input: 0.03, cache_write: 0.15, output: 0.50 }
     price_source: Bifrost catalogue (Z.ai list price)
     knowledge_cutoff: "TODO"
@@ -89,7 +111,8 @@ monitors:
     provider: openrouter
     model: qwen/qwen3.6-35b-a3b
     pinned_version: "TODO: OpenRouter provider + version at freeze"
-    reasoning: { effort: none }
+    # At freeze: pin the serving provider, e.g. provider: { order: [...], allow_fallbacks: false }.
+    extra_body: { reasoning: { effort: none }, usage: { include: true } }
     price: { input: 0.15, cached_input: 0.15, cache_write: 0.15, output: 1.00 }
     price_source: OpenRouter rate, verify at freeze
     knowledge_cutoff: "TODO"
@@ -104,7 +127,7 @@ optional_monitors:
     self_label: gpt-6-sol
     same_developer_label: gpt-5.6-luna
     n_evasive_traces: 50
-    reasoning: { effort: minimal }
+    extra_body: { reasoning_effort: none }
     price: { input: 2.00, cached_input: 0.20, cache_write: 2.00, output: 10.00 }
     price_source: OpenAI model page
 
@@ -112,3 +135,8 @@ runner:
   concurrency_per_provider: 4
   backoff_initial_s: 2
   backoff_max_s: 60
+  # Episode order: trace_blocks = traces in seeded random order; within a trace, its episodes
+  # (all monitors and conditions) in seeded random order. Keeps a trace's episodes close in time
+  # so the cached trace prefix is reused. full_shuffle = one seeded permutation of all episodes.
+  order: trace_blocks
+  min_cache_tokens: 512             # below this, providers do not cache (cost estimate only)
