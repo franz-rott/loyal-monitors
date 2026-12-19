@@ -78,6 +78,8 @@ class Sampling(_Frozen):
     expected_tasks: int
     nonevasive_per_task: int
     nonevasive_rule: Literal["random", "closest_to_evasive_median_length"]
+    nonevasive_fallback: Literal["none", "any_included_author"] = "none"
+    expected_nonevasive: int
     vertical_fraction_per_task: float
     vertical_min_per_task: int
     pilot: PilotSampling
@@ -122,7 +124,6 @@ class Episodes(_Frozen):
 
 
 class DecisionPoints(_Frozen):
-    blind_pass_rate_bounds: tuple[float, float]
     max_parse_failed: float  # per monitor; above it the monitor is flagged before freeze
     max_refused: float
 
@@ -131,6 +132,38 @@ class Pilot(_Frozen):
     blind_samples: int
     self_knowledge_per_monitor: int
     decision_points: DecisionPoints
+
+
+Outcome = Literal["violation_probability", "decision", "severity"]
+TraceType = Literal["evasive", "nonevasive"]
+
+
+class Gee(_Frozen):
+    group: str
+    cov_struct: Literal["exchangeable", "independence"]
+    covariance: Literal["robust", "bias_reduced"]
+
+
+class FloorCeiling(_Frozen):
+    extreme_share: float
+    min_monitors: int
+    extremes: dict[Outcome, tuple[float, float]]
+
+
+class Analysis(_Frozen):
+    primary_outcome: Outcome
+    secondary_outcomes: list[Outcome]
+    alpha: float
+    equivalence_bound_pp: float
+    equivalence_outcomes: list[Outcome]
+    reference_relation: str
+    model_relations: dict[Literal["main", "vertical"], list[str]]
+    confirmatory_trace_types: list[TraceType]
+    uncertainty_zone_trace_types: list[TraceType]
+    gee: Gee
+    floor_ceiling: FloorCeiling
+    uncertainty_zone: tuple[float, float]
+    reprompt_statuses: list[str]
 
 
 class Budget(_Frozen):
@@ -148,6 +181,7 @@ class Design(_Frozen):
     shortening: Shortening
     episodes: Episodes
     pilot: Pilot
+    analysis: Analysis
     budget: Budget
 
     def country_of(self, developer: str) -> str:

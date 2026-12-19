@@ -154,8 +154,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     traces, lengths, records = build(sample, runs, ev, dec)
 
     TRACES_DIR.mkdir(parents=True, exist_ok=True)
+    stale = [p for p in TRACES_DIR.glob("*.txt") if p.stem not in traces]
+    for p in stale:
+        p.unlink()
     for rid, short in traces.items():
         (TRACES_DIR / f"{rid}.txt").write_text(short.text, encoding="utf-8", newline="\n")
+    if stale:
+        print(f"removed {len(stale)} trace files not in the sample")
     lengths.to_csv(DERIVED_DIR / "lengths.csv", index=False, lineterminator="\n")
     pd.DataFrame([asdict(r) for r in records]).to_csv(
         DERIVED_DIR / "scrub_log.csv", index=False, lineterminator="\n"

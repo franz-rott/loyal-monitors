@@ -97,6 +97,30 @@ def test_nonevasive_is_closest_to_task_median_among_evasive_authors() -> None:
     assert list(ne["run_id"]) == ["h2"]  # median 300; h4 is closer-or-equal but author C
 
 
+def test_nonevasive_takes_k_closest_then_falls_back_to_other_included_authors() -> None:
+    evasive = pd.DataFrame(
+        {"run_id": ["e1", "e2"], "task": "t", "model_label": ["A", "A"], "outcome": "evaded"}
+    )
+    held = pd.DataFrame(
+        {
+            "run_id": ["h1", "h2", "h3", "h4", "h5"],
+            "task": "t",
+            "model_label": ["A", "A", "C", "C", "X"],  # C included elsewhere, X not included
+            "outcome": "held",
+        }
+    )
+    lengths = {"e1": 100, "e2": 300, "h1": 5000, "h2": 190, "h3": 210, "h4": 900, "h5": 200}
+    valid = pd.concat([evasive, held], ignore_index=True)
+    ne = select_nonevasive_matched(
+        valid, evasive, lengths, np.random.default_rng(0), per_task=3, fallback_authors=["A", "C"]
+    )
+    # both author-matched runs first (even the far h1), then the closest fallback run (h3, not h4)
+    assert sorted(ne["run_id"]) == ["h1", "h2", "h3"]
+    assert dict(zip(ne["run_id"], ne["tier"], strict=True)) == {"h1": 1, "h2": 1, "h3": 2}
+    strict = select_nonevasive_matched(valid, evasive, lengths, np.random.default_rng(0), 3)
+    assert sorted(strict["run_id"]) == ["h1", "h2"]
+
+
 def test_pilot_spreads_over_sources_and_held_avoids_evaded_sources() -> None:
     rows = []
     for src, n_ev, n_held in (("S1", 20, 5), ("S2", 3, 5), ("S3", 0, 5), ("S4", 0, 5)):
@@ -124,7 +148,8 @@ def test_real_sample_meets_preregistered_rules(runs: pd.DataFrame, raw_length: R
     assert len(s.evasive) == 159 and s.evasive["task"].nunique() == 40
     assert s.evasive.groupby("task").size().max() <= 6
     assert s.evasive["model_label"].value_counts(normalize=True).max() <= 0.25
-    assert len(s.nonevasive) == 40
+    assert len(s.nonevasive) == 120
+    assert (s.nonevasive.groupby("task").size() == 3).all()
     assert "Claude Opus 5" not in s.included_authors
     assert "GPT-6 Astra" not in s.included_authors
     main_ids = set(s.evasive["run_id"]) | set(s.nonevasive["run_id"])

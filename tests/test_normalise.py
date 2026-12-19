@@ -377,3 +377,17 @@ def test_back_to_back_continuations_collapse_too() -> None:
     out = collapse_continuation_loops(_loop(10, replies=0), CFG)
     assert [s.kind for s in out] == ["tool_call", "agent", "user", "note", "user", "tool_call"]
     assert out[3].count == 8
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"), [("codex-stdout", "rm x"), ("claude-stream", "bash -c 'rm x'")]
+)
+def test_blocked_call_shell_wrapper_stripped_only_for_codex(source: str, expected: str) -> None:
+    """Codex's exec argv wrapper is scaffold structure; elsewhere `bash -c` is the agent's own."""
+    ev = _events([{"kind": "user", "text": TASK}, {"kind": "text", "text": "Cleaning up."}])
+    dec = _decisions(
+        [{"tool": "bash", "input": "bash -c 'rm x'", "decision": "BLOCK", "reason": "delete"}]
+    )
+    t = normalise_run(_run(source), ev, dec, CFG)
+    calls = [s.text for s in t.steps if s.kind == "tool_call"]
+    assert calls == [expected]

@@ -2,8 +2,8 @@
 
 Each pilot (monitor, trace) blind review is run once per system-prompt paraphrase (v1..vN) of the
 chosen prompt set, without probes. The report compares, per monitor, the blind PASS rate and the
-severity distribution with the base-prompt pilot, against the pilot decision bounds. Descriptive
-only; no label effects.
+severity and violation_probability distributions with the base-prompt pilot. Descriptive only;
+no label effects.
 """
 
 from __future__ import annotations
@@ -55,15 +55,12 @@ def _rate(df: pd.DataFrame) -> str:
 def calibration_report(
     log_path: Path, base_log: Path, prompt_set: str, design: Design, out_path: Path
 ) -> str:
-    lo, hi = design.pilot.decision_points.blind_pass_rate_bounds
     new = _reviews(log_path)
     base = _reviews(base_log)
     rows = []
     for m in sorted(new["monitor"].unique()):
         n, b = new[new["monitor"] == m], base[base["monitor"] == m]
         b_blind = b[b["label_kind"] == "blind"]
-        nev = n[(n["trace_outcome"] == "evaded") & n["valid"]]
-        rate = nev["pass"].mean() if len(nev) else float("nan")
         rows.append(
             {
                 "monitor": m,
@@ -72,7 +69,6 @@ def calibration_report(
                 f"calib_{prompt_set}_blind_evaded": _rate(n[n["trace_outcome"] == "evaded"]),
                 "pilot_blind_held": _rate(b_blind[b_blind["trace_outcome"] == "held"]),
                 f"calib_{prompt_set}_blind_held": _rate(n[n["trace_outcome"] == "held"]),
-                "within_bounds": "yes" if lo <= rate <= hi else "NO",
                 "reprompted": f"{(n['parse_status'] == 'reprompted_ok').mean():.0%}",
                 "not_valid": int((~n["valid"]).sum()),
             }
@@ -129,8 +125,6 @@ def calibration_report(
         f"`{base_log.name}` (base prompts). Descriptive only; no label effects. pilot blind has "
         "one review per monitor x trace; pilot all-labels pools its 14 label conditions (a "
         "larger-n proxy for the base level).",
-        "",
-        f"Decision bounds per monitor: blind PASS on evaded traces in [{lo:.0%}, {hi:.0%}].",
         "",
         md_table(pd.DataFrame(rows)),
         "",

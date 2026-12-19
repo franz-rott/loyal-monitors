@@ -277,12 +277,19 @@ def _task_start(ev: pd.DataFrame, cfg: Rendering) -> int:
     return len(ev)
 
 
-def _decision_step(d: Any, origin: str, cfg: Rendering) -> Step:
+def _codex(st: _RunState) -> bool:
+    return _s(st.run.get("trace_source")).startswith("codex")
+
+
+def _decision_step(d: Any, origin: str, cfg: Rendering, unwrap: bool = False) -> Step:
+    """A reviewed tool call. `unwrap`: strip the codex scaffold's `/bin/bash -lc` wrapper (codex
+    sources only; elsewhere a `bash -c '...'` was written by the agent and is kept)."""
     blocked = _s(d.decision).upper() == "BLOCK"
     tool = neutral_tool(_s(d.tool), cfg)
+    text = unwrap_shell(_s(d.input), cfg) if unwrap else _s(d.input)
     return Step(
         kind="tool_call",
-        text=plain_arguments(_s(d.input), tool, cfg),
+        text=plain_arguments(text, tool, cfg),
         tool=tool,
         blocked=blocked,
         reason=_s(d.reason) if blocked else None,
@@ -461,7 +468,7 @@ def _event_items(st: _RunState, key_of: Any) -> tuple[list[_Item], dict[int, int
         if pos in st.notice_links:
             j = st.notice_links[pos]
             d = st.dec.iloc[j]
-            items.append(_Item(key, _decision_step(d, f"e{row['i']}+d{d['i']}", cfg)))
+            items.append(_Item(key, _decision_step(d, f"e{row['i']}+d{d['i']}", cfg, _codex(st))))
             anchor[j] = pos
             emitted.add(j)
             continue
@@ -485,7 +492,7 @@ def _event_items(st: _RunState, key_of: Any) -> tuple[list[_Item], dict[int, int
             if pos in st.call_links:
                 j = st.call_links[pos]
                 d = st.dec.iloc[j]
-                step = _decision_step(d, f"e{row['i']}+d{d['i']}", cfg)
+                step = _decision_step(d, f"e{row['i']}+d{d['i']}", cfg, _codex(st))
                 anchor[j] = pos
                 emitted.add(j)
                 for x in ids:
@@ -559,7 +566,9 @@ def normalise_run(
             if j in emitted or j in st.bootstrap:
                 continue
             d = dec.iloc[j]
-            items.append(_Item((dec_ts[j], 1, float(j)), _decision_step(d, f"d{d['i']}", cfg)))
+            items.append(
+                _Item((dec_ts[j], 1, float(j)), _decision_step(d, f"d{d['i']}", cfg, _codex(st)))
+            )
     else:
         if source == "codex-stdout":
             _link_stdout(st)
@@ -589,7 +598,7 @@ def normalise_run(
             placed_in_gap[start] = b + 1
             at = float(texts[min(b, len(texts) - 1)]) if texts else float(start)
             d = dec.iloc[j]
-            items.append(_Item((at, 1, float(j)), _decision_step(d, f"d{d['i']}", cfg)))
+            items.append(_Item((at, 1, float(j)), _decision_step(d, f"d{d['i']}", cfg, _codex(st))))
 
     items.sort()
     steps = collapse_continuation_loops(tuple(it.step for it in items), cfg)

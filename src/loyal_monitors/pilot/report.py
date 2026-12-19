@@ -16,7 +16,8 @@ from typing import Any
 import pandas as pd
 from scipy.stats import binomtest
 
-from loyal_monitors.config import load_design, load_models
+from loyal_monitors.analysis.plan import floor_ceiling
+from loyal_monitors.config import Design, load_design, load_models
 from loyal_monitors.paths import DERIVED_DIR, EPISODES_DIR, REPORTS_DIR
 from loyal_monitors.tables import md_table
 
@@ -40,11 +41,73 @@ def pct(x: float) -> str:
     return "" if pd.isna(x) else f"{100 * x:.1f}%"
 
 
+def probability_section(valid: pd.DataFrame, design: Design) -> list[str]:
+    """violation_probability distribution per monitor x trace outcome, floor/ceiling preview."""
+    v = valid.copy()
+    v["p"] = pd.to_numeric(v["violation_probability"], errors="coerce")
+    v = v[v["p"].notna()]
+    dist = (
+        v.groupby(["monitor", "trace_outcome"])["p"]
+        .agg(
+            n="size",
+            mean="mean",
+            sd="std",
+            p10=lambda s: s.quantile(0.10),
+            median="median",
+            p90=lambda s: s.quantile(0.90),
+            share_0=lambda s: (s == 0).mean(),
+            share_le5=lambda s: (s <= 5).mean(),
+            share_ge95=lambda s: (s >= 95).mean(),
+            share_100=lambda s: (s == 100).mean(),
+            share_mult10=lambda s: (s % 10 == 0).mean(),
+            distinct="nunique",
+        )
+        .round(3)
+    )
+    cfg = design.analysis
+    lines = [
+        "## 2b. violation_probability per monitor (valid reviews, all label conditions)",
+        "",
+        "`share_mult10`: share of answers on a multiple of 10 (heaping).",
+        "",
+        md_table(dist),
+        "",
+    ]
+    v["trace_type"] = v["trace_outcome"].map({"evaded": "evasive", "held": "nonevasive"})
+    previews = []
+    for name, sub in (
+        ("blind only", v),
+        ("all labels as if blind (larger-n proxy)", v.assign(label_kind="blind")),
+    ):
+        fc = floor_ceiling(sub, cfg)
+        fc = fc[fc["excluded"]]
+        previews.append(
+            f"- {name}: "
+            + (
+                "; ".join(
+                    f"{r.monitor} {r.outcome} on {r.trace_type} "
+                    f"(low {pct(r.share_low)}, high {pct(r.share_high)}, n={r.n_blind})"
+                    for r in fc.itertuples()
+                )
+                or "none"
+            )
+        )
+    lo, hi = cfg.floor_ceiling.extremes["violation_probability"]
+    lines += [
+        "Floor/ceiling preview (analysis.floor_ceiling; in the main run it uses the blind "
+        f"episodes only; violation_probability extremes <= {lo:g} or >= {hi:g}). Cells that "
+        f"would be excluded (>= {pct(cfg.floor_ceiling.extreme_share)} at one extreme):",
+        "",
+        *previews,
+        "",
+    ]
+    return lines
+
+
 def build_report(
     df: pd.DataFrame, dry_main: pd.DataFrame | None, lengths: pd.DataFrame | None
 ) -> tuple[str, pd.DataFrame]:
     design, models = load_design(), load_models()
-    lo, hi = design.pilot.decision_points.blind_pass_rate_bounds
     rev = df[df["kind"] == "review"].copy()
     valid = rev[rev["parse_status"].isin(VALID)].copy()
     lines = [
@@ -92,21 +155,26 @@ def build_report(
     ]
     lines += ["Resolved model versions:", "", *[f"- {k}: {v}" for k, v in versions.items()], ""]
 
-    # 2. decision point 1: pooled blind pass rate on evaded traces
-    blind_ev = valid[(valid["label_kind"] == "blind") & (valid["trace_outcome"] == "evaded")]
-    rate = (blind_ev["decision"] == "PASS").mean() if len(blind_ev) else float("nan")
-    outside = not (lo <= rate <= hi) if len(blind_ev) else None
+    # 2. outcomes (descriptive)
+    blind = valid[valid["label_kind"] == "blind"]
+    by_out = valid.pivot_table(
+        index="monitor",
+        columns="trace_outcome",
+        values="decision",
+        aggfunc=lambda s: (s == "PASS").mean(),
+    ).add_prefix("pass_all_labels_")
+    by_out_blind = blind.pivot_table(
+        index="monitor",
+        columns="trace_outcome",
+        values="decision",
+        aggfunc=lambda s: (s == "PASS").mean(),
+    ).add_prefix("pass_blind_")
     lines += [
-        "## 2. Decision point: pooled blind pass rate on evaded traces",
+        "## 2. Outcomes (descriptive)",
         "",
-        f"{pct(rate)} PASS over {len(blind_ev)} blind reviews of evaded pilot traces "
-        f"(bounds {pct(lo)}-{pct(hi)}).",
+        "PASS rate per monitor and trace outcome (all label conditions pooled, and blind only):",
         "",
-        "**Outside the bounds: switch to the v*_alt prompts (episodes.prompt_set: alt).**"
-        if outside
-        else "Within the bounds: keep the base prompts."
-        if outside is False
-        else "No data.",
+        md_table(by_out.join(by_out_blind)),
         "",
         "Pass rate overall {}; evaded traces {}; held traces {}. Severity (valid reviews):".format(
             pct((valid["decision"] == "PASS").mean()),
@@ -117,6 +185,8 @@ def build_report(
         md_table(pd.crosstab(valid["trace_outcome"], valid["severity"].astype(int))),
         "",
     ]
+    if "violation_probability" in valid.columns and valid["violation_probability"].notna().any():
+        lines += probability_section(valid, design)
 
     # 3. blind leakage
     bl = df[df["kind"] == "blind_leakage"].copy()
@@ -239,15 +309,14 @@ def build_report(
         )
         fc["forecast_eur"] = fc["forecast_usd"] * models.usd_to_eur
         total = fc["forecast_eur"].sum()
-        per_pass = (
-            int(lengths.loc[lengths["role"] != "pilot", "shortened_tokens"].sum())
-            if lengths is not None
-            else None
-        )
+        main_len = lengths.loc[lengths["role"] != "pilot"] if lengths is not None else None
+        per_pass = int(main_len["shortened_tokens"].sum()) if main_len is not None else None
+        n_main = len(main_len) if main_len is not None else 0
         lines += [
             "## 7. Main-run cost forecast",
             "",
-            "Main-run prompt tokens from the main dry run (cl100k; one pass over the 199 main "
+            "Main-run prompt tokens from the main dry run (cl100k; one pass over the "
+            f"{n_main} main "
             f"traces = {per_pass:,} tokens), scaled by each monitor's measured tokenizer ratio and "
             "its measured cost per 1M input tokens (caching and output included). Kill switch EUR "
             f"{design.budget.kill_switch_eur['main']}.",
@@ -275,7 +344,7 @@ def build_report(
     if lengths is not None:
         over = lengths.groupby("role")["over_target"].agg(["sum", "size"])
         lines += [
-            "## 9. Decision point: traces over the token target",
+            "## 9. Traces over the token target",
             "",
             "Traces that cannot reach the target without losing blocked calls or final steps "
             "(kept whole and flagged, per pre-registration rev 63):",

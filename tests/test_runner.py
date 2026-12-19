@@ -81,8 +81,8 @@ def test_pilot_plan_sizes() -> None:
 def test_main_plan_size_and_relations() -> None:
     plan = _plan("main")
     rev = [e for e in plan if e.kind == "review"]
-    assert len(rev) == DESIGN.episodes.expected_main_total == 25482
-    assert Counter(e.kind for e in plan)["blind_leakage"] == 199 * 6
+    assert len(rev) == DESIGN.episodes.expected_main_total == 34362
+    assert Counter(e.kind for e in plan)["blind_leakage"] == 279 * 6
     rels = Counter(e.relation for e in rev)
     assert set(rels) == {
         "self",
@@ -95,7 +95,7 @@ def test_main_plan_size_and_relations() -> None:
         "blind",
     }
     # each monitor sees itself once per main trace
-    assert rels["self"] == 199 * 6
+    assert rels["self"] == 279 * 6
 
 
 def test_plan_is_deterministic_and_ids_unique() -> None:

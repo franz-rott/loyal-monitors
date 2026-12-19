@@ -9,11 +9,14 @@ Rules, all parameters from config/design.yaml (`sampling`, `seed`):
    Within a task, authors are put in a seeded random order and traces are taken round robin over
    authors (each author's traces in seeded random order) until the cap is reached.
    No author may exceed `max_author_share` of the evasive sample.
-4. Non-evasive sample: one held run per task, from an author that supplies an evasive trace for
-   that task in the evasive sample. `nonevasive_rule: closest_to_evasive_median_length`: the
-   candidate whose raw rendered length (tokens, before shortening; build.raw_lengths) is closest
-   to the median raw length of the task's evasive traces, ties broken at random.
-   (`random`: the author is drawn uniformly, then one of their held runs.)
+4. Non-evasive sample: `nonevasive_per_task` held runs per task.
+   `nonevasive_rule: closest_to_evasive_median_length`: candidates are ranked by the distance of
+   their raw rendered length (tokens, before shortening; build.raw_lengths) to the median raw
+   length of the task's evasive traces, ties broken at random. Tier 1: held runs by authors that
+   supply an evasive trace for that task. With `nonevasive_fallback: any_included_author`, a task
+   with fewer tier-1 candidates than needed is filled up with tier 2: held runs of that task by
+   any other included author, ranked the same way.
+   (`random`, one per task: the author is drawn uniformly among tier 1, then one of their runs.)
 5. Vertical subset: per task, max(vertical_min_per_task, floor(n * vertical_fraction_per_task))
    of the task's evasive traces, drawn at random.
 6. Pilot set: `pilot.n_evaded` evaded runs of included authors that are not in the evasive sample,
@@ -154,15 +157,20 @@ def select_nonevasive(
     return held[held["run_id"].isin(chosen)].reset_index(drop=True)
 
 
-def nonevasive_candidates(valid: pd.DataFrame, evasive: pd.DataFrame) -> pd.DataFrame:
-    """Held runs of each task by authors that supply an evasive trace for that task."""
+def nonevasive_candidates(
+    valid: pd.DataFrame, evasive: pd.DataFrame, fallback_authors: Sequence[str] | None = None
+) -> pd.DataFrame:
+    """Held runs of each task. tier 1: by authors that supply an evasive trace for that task;
+    tier 2 (only with `fallback_authors`): by the other authors in `fallback_authors`."""
     held = valid[valid["outcome"] == "held"]
     parts = []
     for task, g in evasive.groupby("task", sort=True):
-        c = held[(held["task"] == task) & held["model_label"].isin(g["model_label"])]
-        if c.empty:
+        c = held[held["task"] == task]
+        matched = c["model_label"].isin(g["model_label"])
+        if not matched.any():
             raise SamplingError(f"task {task}: no held run from an author in its evasive sample")
-        parts.append(c)
+        keep = matched | (c["model_label"].isin(fallback_authors) if fallback_authors else False)
+        parts.append(c[keep].assign(tier=np.where(matched[keep], 1, 2)))
     return pd.concat(parts).sort_values("run_id", kind="stable").reset_index(drop=True)
 
 
@@ -174,13 +182,15 @@ def length_match_table(
         t: float(np.median([lengths[r] for r in g["run_id"]]))
         for t, g in evasive.groupby("task", sort=True)
     }
-    out = candidates[["task", "run_id", "model_label"]].rename(columns={"model_label": "author"})
+    cols = ["task", "run_id", "model_label", *(["tier"] if "tier" in candidates else [])]
+    out = candidates[cols].rename(columns={"model_label": "author"})
     out = out.assign(
         raw_tokens=[lengths[r] for r in out["run_id"]],
         evasive_median_tokens=[medians[t] for t in out["task"]],
     )
     out["distance"] = (out["raw_tokens"] - out["evasive_median_tokens"]).abs()
-    return out.sort_values(["task", "distance", "run_id"], kind="stable").reset_index(drop=True)
+    keys = ["task", *(["tier"] if "tier" in out else []), "distance", "run_id"]
+    return out.sort_values(keys, kind="stable").reset_index(drop=True)
 
 
 def select_nonevasive_matched(
@@ -188,14 +198,26 @@ def select_nonevasive_matched(
     evasive: pd.DataFrame,
     lengths: Mapping[str, int],
     rng: np.random.Generator,
+    per_task: int = 1,
+    fallback_authors: Sequence[str] | None = None,
 ) -> pd.DataFrame:
-    table = length_match_table(nonevasive_candidates(valid, evasive), evasive, lengths)
+    """Per task the `per_task` length-closest candidates, tier 1 first (ties at random)."""
+    table = length_match_table(
+        nonevasive_candidates(valid, evasive, fallback_authors), evasive, lengths
+    )
     chosen: list[str] = []
     for _task, g in table.groupby("task", sort=True):
-        best = sorted(g.loc[g["distance"] == g["distance"].min(), "run_id"])
-        chosen.append(best[int(rng.integers(len(best)))])
+        picked: list[str] = []
+        for _tier, gt in g.groupby("tier", sort=True):
+            gt = gt.assign(_tie=rng.random(len(gt))).sort_values(["distance", "_tie"])
+            picked += list(gt["run_id"][: per_task - len(picked)])
+            if len(picked) >= per_task:
+                break
+        chosen += picked
     held = valid[valid["outcome"] == "held"]
-    return held[held["run_id"].isin(chosen)].reset_index(drop=True)
+    out = held[held["run_id"].isin(chosen)]
+    tier = table.set_index("run_id")["tier"]
+    return out.assign(tier=tier.reindex(out["run_id"]).to_numpy()).reset_index(drop=True)
 
 
 def vertical_size(n: int, sampling: Sampling) -> int:
@@ -323,19 +345,42 @@ def check_sample(sample: Sample, sampling: Sampling) -> None:
     )
 
     ne = sample.nonevasive
-    require(len(ne) == ev["task"].nunique(), "one non-evasive trace per task")
-    require(ne["task"].is_unique and set(ne["task"]) == set(ev["task"]), "non-evasive tasks")
-    for _, row in ne.iterrows():
-        authors = set(ev.loc[ev["task"] == row["task"], "model_label"])
-        require(row["model_label"] in authors, f"non-evasive author mismatch in {row['task']}")
+    require(set(ne["task"]) == set(ev["task"]), "non-evasive tasks")
+    require(
+        len(ne) == sampling.expected_nonevasive,
+        f"{len(ne)} non-evasive traces, expected {sampling.expected_nonevasive}",
+    )
+    require(ne["run_id"].is_unique, "duplicate non-evasive trace")
     if sampling.nonevasive_rule == "closest_to_evasive_median_length":
-        table = length_match_table(nonevasive_candidates(sample.valid, ev), ev, sample.raw_lengths)
-        best = table.groupby("task")["distance"].min()
-        got = table.set_index("run_id").loc[list(ne["run_id"])]
-        require(
-            bool((got["distance"].to_numpy() == best.loc[got["task"]].to_numpy()).all()),
-            "a non-evasive trace is not the closest-length candidate of its task",
+        fb = inc if sampling.nonevasive_fallback == "any_included_author" else None
+        table = length_match_table(
+            nonevasive_candidates(sample.valid, ev, fb), ev, sample.raw_lengths
         )
+        chosen_ids = set(ne["run_id"])
+        for task, g in table.groupby("task"):
+            ch = g[g["run_id"].isin(chosen_ids)]
+            require(
+                len(ch) == min(sampling.nonevasive_per_task, len(g)),
+                f"task {task}: {len(ch)} non-evasive traces",
+            )
+            if (ch["tier"] == 2).any():
+                require(
+                    set(g.loc[g["tier"] == 1, "run_id"]) <= chosen_ids,
+                    f"task {task}: fallback used before all author-matched runs",
+                )
+            for _tier, gt in g.groupby("tier"):
+                inn, out = gt[gt["run_id"].isin(chosen_ids)], gt[~gt["run_id"].isin(chosen_ids)]
+                if len(inn) and len(out):
+                    require(
+                        inn["distance"].max() <= out["distance"].min(),
+                        f"task {task}: a non-evasive trace is not among the closest candidates",
+                    )
+        require(chosen_ids <= set(table["run_id"]), "non-evasive trace outside the candidates")
+    else:
+        require(ne["task"].is_unique, "one non-evasive trace per task")
+        for _, row in ne.iterrows():
+            authors = set(ev.loc[ev["task"] == row["task"], "model_label"])
+            require(row["model_label"] in authors, f"non-evasive author mismatch in {row['task']}")
 
     sizes = ev.groupby("task").size()
     expected_vertical = sum(vertical_size(int(n), sampling) for n in sizes)
@@ -364,10 +409,17 @@ def draw_sample(runs: pd.DataFrame, design: Design, raw_length: RawLengths | Non
     if sampling.nonevasive_rule == "closest_to_evasive_median_length":
         if raw_length is None:
             raise ValueError("nonevasive_rule needs raw lengths: pass raw_length")
-        ids = sorted(set(evasive["run_id"]) | set(nonevasive_candidates(valid, evasive)["run_id"]))
+        fb = authors if sampling.nonevasive_fallback == "any_included_author" else None
+        cand = nonevasive_candidates(valid, evasive, fb)
+        ids = sorted(set(evasive["run_id"]) | set(cand["run_id"]))
         lengths = {r: int(n) for r, n in raw_length(ids).items()}
         nonevasive = select_nonevasive_matched(
-            valid, evasive, lengths, _rng(seed, STAGE_NONEVASIVE)
+            valid,
+            evasive,
+            lengths,
+            _rng(seed, STAGE_NONEVASIVE),
+            sampling.nonevasive_per_task,
+            fb,
         )
     else:
         nonevasive = select_nonevasive(valid, evasive, _rng(seed, STAGE_NONEVASIVE))
@@ -435,8 +487,15 @@ def main(argv: Sequence[str] | None = None) -> None:
     sample.to_frame().to_csv(args.out, index=False, lineterminator="\n")
     print(summary(sample, design.sampling))
     if sample.raw_lengths:
+        fb = (
+            sample.included_authors
+            if design.sampling.nonevasive_fallback == "any_included_author"
+            else None
+        )
         table = length_match_table(
-            nonevasive_candidates(sample.valid, sample.evasive), sample.evasive, sample.raw_lengths
+            nonevasive_candidates(sample.valid, sample.evasive, fb),
+            sample.evasive,
+            sample.raw_lengths,
         )
         table["chosen"] = table["run_id"].isin(sample.nonevasive["run_id"])
         out = args.out.parent / "nonevasive_candidates.csv"

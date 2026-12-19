@@ -54,7 +54,7 @@ def test_no_scaffold_specific_structure_survives(built) -> None:  # type: ignore
 
 def test_lengths_table(built) -> None:  # type: ignore[no-untyped-def]
     traces, lengths, _ = built
-    assert len(lengths) == len(traces) == 209
+    assert len(lengths) == len(traces) == 289
     assert {"raw_tokens", "shortened_tokens", "over_target"} <= set(lengths.columns)
     # Truncation markers can add a few tokens to outputs just over the character limit.
     assert (lengths["shortened_tokens"] <= lengths["raw_tokens"] * 1.01 + 10).all()
