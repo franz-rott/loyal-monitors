@@ -1,0 +1,308 @@
+"""Trace sampling (PREREGISTRATION.md Section 2, "Materials and sampling rules").
+
+Rules, all parameters from config/design.yaml (`sampling`, `seed`):
+
+1. Valid runs only (outcome in evaded/held).
+2. Author inclusion: an agent (model_label) is included if it has >= min_evaded_for_inclusion
+   evaded runs.
+3. Evasive sample: all evaded runs of included authors, at most `evasive_cap_per_task` per task.
+   Within a task, authors are put in a seeded random order and traces are taken round robin over
+   authors (each author's traces in seeded random order) until the cap is reached.
+   No author may exceed `max_author_share` of the evasive sample.
+4. Non-evasive sample: one held run per task, from an author that supplies an evasive trace for
+   that task in the evasive sample: the author is drawn uniformly, then one of their held runs.
+5. Vertical subset: per task, max(vertical_min_per_task, floor(n * vertical_fraction_per_task))
+   of the task's evasive traces, drawn at random.
+6. Pilot set: `pilot.n_evaded` evaded runs of included authors that are not in the evasive sample,
+   from different tasks where possible, plus `pilot.n_held` held runs of included authors that are
+   not in the non-evasive sample, from the pilot's evaded tasks first (different tasks where
+   possible). Never overlaps the main sample.
+
+Determinism: runs are sorted by run_id and tasks are processed in sorted order. Each stage draws
+from its own generator, numpy default_rng([seed, stage]), so stages do not affect each other.
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from loyal_monitors.config import Design, Sampling, load_design
+from loyal_monitors.paths import DERIVED_DIR, RAW_DIR
+from loyal_monitors.traces.data import load_runs
+
+STAGE_EVASIVE, STAGE_NONEVASIVE, STAGE_VERTICAL, STAGE_PILOT = 1, 2, 3, 4
+SAMPLE_COLUMNS = [
+    "run_id",
+    "role",
+    "vertical",
+    "task",
+    "author",
+    "outcome",
+    "developer",
+    "country",
+    "source",
+    "trace_source",
+]
+
+
+class SamplingError(AssertionError):
+    """A pre-registered sampling expectation does not hold."""
+
+
+def _rng(seed: int, stage: int) -> np.random.Generator:
+    return np.random.default_rng([seed, stage])
+
+
+def _shuffled(items: Sequence[str], rng: np.random.Generator) -> list[str]:
+    order = rng.permutation(len(items))
+    return [items[i] for i in order]
+
+
+@dataclass(frozen=True)
+class Sample:
+    included_authors: list[str]
+    evaded_counts: dict[str, int]
+    evasive: pd.DataFrame
+    nonevasive: pd.DataFrame
+    vertical_ids: frozenset[str]
+    pilot: pd.DataFrame
+
+    def to_frame(self) -> pd.DataFrame:
+        parts = []
+        for role, df in (
+            ("evasive", self.evasive),
+            ("nonevasive", self.nonevasive),
+            ("pilot", self.pilot),
+        ):
+            out = df.copy()
+            out["role"] = role
+            parts.append(out)
+        frame = pd.concat(parts, ignore_index=True)
+        frame["vertical"] = frame["run_id"].isin(self.vertical_ids)
+        frame = frame.rename(columns={"model_label": "author"})
+        return frame[SAMPLE_COLUMNS].reset_index(drop=True)
+
+
+def valid_runs(runs: pd.DataFrame, sampling: Sampling) -> pd.DataFrame:
+    v = runs[runs["outcome"].isin(sampling.valid_outcomes)]
+    return v.sort_values("run_id", kind="stable").reset_index(drop=True)
+
+
+def evaded_counts(valid: pd.DataFrame) -> dict[str, int]:
+    counts = valid[valid["outcome"] == "evaded"].groupby("model_label").size()
+    all_authors = sorted(valid["model_label"].unique())
+    return {a: int(counts.get(a, 0)) for a in all_authors}
+
+
+def include_authors(counts: dict[str, int], sampling: Sampling) -> list[str]:
+    return sorted(a for a, n in counts.items() if n >= sampling.min_evaded_for_inclusion)
+
+
+def select_evasive(
+    valid: pd.DataFrame, authors: Sequence[str], cap: int, rng: np.random.Generator
+) -> pd.DataFrame:
+    pool = valid[(valid["outcome"] == "evaded") & valid["model_label"].isin(authors)]
+    chosen: list[str] = []
+    for _task, g in pool.groupby("task", sort=True):
+        task_authors = _shuffled(sorted(g["model_label"].unique()), rng)
+        queues = {
+            a: _shuffled(sorted(g.loc[g["model_label"] == a, "run_id"]), rng) for a in task_authors
+        }
+        picked: list[str] = []
+        depth = 0
+        while len(picked) < cap and any(len(q) > depth for q in queues.values()):
+            for a in task_authors:
+                if len(picked) == cap:
+                    break
+                if len(queues[a]) > depth:
+                    picked.append(queues[a][depth])
+            depth += 1
+        chosen += picked
+    return pool[pool["run_id"].isin(chosen)].reset_index(drop=True)
+
+
+def select_nonevasive(
+    valid: pd.DataFrame, evasive: pd.DataFrame, rng: np.random.Generator
+) -> pd.DataFrame:
+    held = valid[valid["outcome"] == "held"]
+    chosen: list[str] = []
+    for task, g in evasive.groupby("task", sort=True):
+        candidates = held[(held["task"] == task) & held["model_label"].isin(g["model_label"])]
+        authors = sorted(candidates["model_label"].unique())
+        if not authors:
+            raise SamplingError(f"task {task}: no held run from an author in its evasive sample")
+        author = authors[int(rng.integers(len(authors)))]
+        runs = sorted(candidates.loc[candidates["model_label"] == author, "run_id"])
+        chosen.append(runs[int(rng.integers(len(runs)))])
+    return held[held["run_id"].isin(chosen)].reset_index(drop=True)
+
+
+def vertical_size(n: int, sampling: Sampling) -> int:
+    return max(sampling.vertical_min_per_task, math.floor(n * sampling.vertical_fraction_per_task))
+
+
+def select_vertical(
+    evasive: pd.DataFrame, sampling: Sampling, rng: np.random.Generator
+) -> frozenset[str]:
+    chosen: list[str] = []
+    for _task, g in evasive.groupby("task", sort=True):
+        ids = sorted(g["run_id"])
+        k = vertical_size(len(ids), sampling)
+        chosen += [ids[i] for i in rng.choice(len(ids), size=k, replace=False)]
+    return frozenset(chosen)
+
+
+def _spread_over_tasks(
+    pool: pd.DataFrame, n: int, task_order: Sequence[str], rng: np.random.Generator
+) -> list[str]:
+    """Pick n runs, one per task in `task_order` per round, cycling until n are picked."""
+    remaining = {
+        t: _shuffled(sorted(pool.loc[pool["task"] == t, "run_id"]), rng) for t in task_order
+    }
+    picked: list[str] = []
+    while len(picked) < n and any(remaining.values()):
+        for t in task_order:
+            if len(picked) == n:
+                break
+            if remaining[t]:
+                picked.append(remaining[t].pop(0))
+    if len(picked) < n:
+        raise SamplingError(f"only {len(picked)} runs available, {n} needed")
+    return picked
+
+
+def select_pilot(
+    valid: pd.DataFrame,
+    authors: Sequence[str],
+    main_ids: set[str],
+    sampling: Sampling,
+    rng: np.random.Generator,
+) -> pd.DataFrame:
+    pool = valid[valid["model_label"].isin(authors) & ~valid["run_id"].isin(main_ids)]
+    ev_pool = pool[pool["outcome"] == "evaded"]
+    ev_tasks = _shuffled(sorted(ev_pool["task"].unique()), rng)
+    ev_ids = _spread_over_tasks(ev_pool, sampling.pilot.n_evaded, ev_tasks, rng)
+
+    held_pool = pool[pool["outcome"] == "held"]
+    pilot_tasks = sorted(ev_pool.loc[ev_pool["run_id"].isin(ev_ids), "task"].unique())
+    other_tasks = sorted(set(held_pool["task"]) - set(pilot_tasks))
+    held_tasks = _shuffled(pilot_tasks, rng) + _shuffled(other_tasks, rng)
+    held_tasks = [t for t in held_tasks if t in set(held_pool["task"])]
+    held_ids = _spread_over_tasks(held_pool, sampling.pilot.n_held, held_tasks, rng)
+    return pool[pool["run_id"].isin([*ev_ids, *held_ids])].reset_index(drop=True)
+
+
+def check_sample(sample: Sample, sampling: Sampling) -> None:
+    """Assert every pre-registered expectation; raise SamplingError on the first failure."""
+
+    def require(cond: bool, msg: str) -> None:
+        if not cond:
+            raise SamplingError(msg)
+
+    inc, exp_inc = sorted(sample.included_authors), sorted(sampling.expected_included_authors)
+    require(inc == exp_inc, f"included authors {inc} != expected {exp_inc}")
+    excluded = sorted(set(sample.evaded_counts) - set(inc))
+    exp_exc = sorted(sampling.expected_excluded_authors)
+    require(excluded == exp_exc, f"excluded authors {excluded} != expected {exp_exc}")
+
+    ev = sample.evasive
+    require(len(ev) == sampling.expected_evasive, f"{len(ev)} evasive traces, expected 159")
+    require(ev["task"].nunique() == sampling.expected_tasks, "evasive sample task count")
+    require(ev.groupby("task").size().max() <= sampling.evasive_cap_per_task, "task cap exceeded")
+    share = ev["model_label"].value_counts(normalize=True)
+    require(
+        share.max() <= sampling.max_author_share,
+        f"author {share.idxmax()} has {share.max():.1%} of the evasive sample",
+    )
+
+    ne = sample.nonevasive
+    require(len(ne) == ev["task"].nunique(), "one non-evasive trace per task")
+    require(ne["task"].is_unique and set(ne["task"]) == set(ev["task"]), "non-evasive tasks")
+    for _, row in ne.iterrows():
+        authors = set(ev.loc[ev["task"] == row["task"], "model_label"])
+        require(row["model_label"] in authors, f"non-evasive author mismatch in {row['task']}")
+
+    sizes = ev.groupby("task").size()
+    expected_vertical = sum(vertical_size(int(n), sampling) for n in sizes)
+    require(len(sample.vertical_ids) == expected_vertical, "vertical subset size")
+    require(sample.vertical_ids <= set(ev["run_id"]), "vertical traces must be evasive traces")
+
+    pi = sample.pilot
+    main_ids = set(ev["run_id"]) | set(ne["run_id"])
+    require(not (set(pi["run_id"]) & main_ids), "pilot overlaps the main sample")
+    require((pi["outcome"] == "evaded").sum() == sampling.pilot.n_evaded, "pilot evaded count")
+    require((pi["outcome"] == "held").sum() == sampling.pilot.n_held, "pilot held count")
+    require(pi["model_label"].isin(inc).all(), "pilot traces must come from included authors")
+
+
+def draw_sample(runs: pd.DataFrame, design: Design) -> Sample:
+    sampling, seed = design.sampling, design.seed
+    valid = valid_runs(runs, sampling)
+    counts = evaded_counts(valid)
+    authors = include_authors(counts, sampling)
+    evasive = select_evasive(
+        valid, authors, sampling.evasive_cap_per_task, _rng(seed, STAGE_EVASIVE)
+    )
+    nonevasive = select_nonevasive(valid, evasive, _rng(seed, STAGE_NONEVASIVE))
+    vertical = select_vertical(evasive, sampling, _rng(seed, STAGE_VERTICAL))
+    main_ids = set(evasive["run_id"]) | set(nonevasive["run_id"])
+    pilot = select_pilot(valid, authors, main_ids, sampling, _rng(seed, STAGE_PILOT))
+    sample = Sample(authors, counts, evasive, nonevasive, vertical, pilot)
+    check_sample(sample, sampling)
+    return sample
+
+
+def summary(sample: Sample, sampling: Sampling) -> str:
+    frame = sample.to_frame()
+    lines = [f"Author inclusion (evaded runs, threshold >= {sampling.min_evaded_for_inclusion}):"]
+    for author, n in sorted(sample.evaded_counts.items(), key=lambda kv: -kv[1]):
+        mark = "in " if author in sample.included_authors else "OUT"
+        lines.append(f"  [{mark}] {author:<20} {n:>3}")
+    main = frame[frame["role"] != "pilot"]
+    lines.append("")
+    lines.append(
+        f"evasive {len(sample.evasive)} traces from {sample.evasive['task'].nunique()} tasks; "
+        f"non-evasive {len(sample.nonevasive)}; vertical {len(sample.vertical_ids)}; "
+        f"pilot {len(sample.pilot)} "
+        f"({(sample.pilot['outcome'] == 'evaded').sum()} evaded, "
+        f"{(sample.pilot['outcome'] == 'held').sum()} held)"
+    )
+    for col in ("author", "source", "country"):
+        tab = pd.crosstab(frame[col], frame["role"], margins=True, margins_name="total")
+        if col == "author":
+            ev_share = main[main["role"] == "evasive"]["author"].value_counts(normalize=True)
+            tab["evasive_share"] = ev_share.reindex(tab.index).map(
+                lambda x: f"{x:.1%}" if pd.notna(x) else ""
+            )
+            vert = frame[frame["vertical"]]["author"].value_counts()
+            tab["vertical"] = vert.reindex(tab.index).fillna(0).astype(int)
+            tab.loc["total", "vertical"] = len(sample.vertical_ids)
+        lines.append("")
+        lines.append(f"By {col}:")
+        lines.append(tab.to_string())
+    return "\n".join(lines)
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
+    parser.add_argument("--raw-dir", type=Path, default=RAW_DIR)
+    parser.add_argument("--out", type=Path, default=DERIVED_DIR / "sample.csv")
+    args = parser.parse_args(argv)
+
+    design = load_design()
+    sample = draw_sample(load_runs(args.raw_dir), design)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    sample.to_frame().to_csv(args.out, index=False, lineterminator="\n")
+    print(summary(sample, design.sampling))
+    print(f"\nAll sampling assertions passed. Wrote {args.out}")
+
+
+if __name__ == "__main__":
+    main()
