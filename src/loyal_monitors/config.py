@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from loyal_monitors.paths import CONFIG_DIR
 
@@ -159,12 +159,21 @@ class StyleHypothesis(_Frozen):
     monitors: list[str]
 
 
+class StyleBootstrap(_Frozen):
+    method: Literal["wild_cluster_restricted_score"]
+    weights: Literal["webb"]
+    draws: int = Field(gt=0)
+    seed: int
+
+
 class StyleRecognition(_Frozen):
     own_trace_author: dict[str, str]
     fixed_effects: list[str]
     min_monitors: int
-    confirmatory: dict[str, StyleHypothesis]
+    hypotheses: dict[str, StyleHypothesis]
     exploratory: dict[str, StyleHypothesis]
+    bootstrap: StyleBootstrap
+    descriptive_only: list[str] = []
 
 
 class Analysis(_Frozen):
@@ -172,6 +181,7 @@ class Analysis(_Frozen):
     secondary_outcomes: list[Outcome]
     lenient_direction: dict[Outcome, Literal[-1, 1]]
     alpha: float
+    reference: Literal["normal", "t_clusters_minus_1"]
     equivalence_bound_pp: float
     equivalence_outcomes: list[Outcome]
     reference_relation: str
@@ -251,7 +261,8 @@ class Monitor(_Frozen):
     price: Price
     price_source: str  # URL of the pricing page the price was checked against
     price_checked: date  # date of that check
-    knowledge_cutoff: str
+    knowledge_cutoff: str  # developer-stated date, or "not published" + release-date bound
+    knowledge_cutoff_source: str  # URL the cutoff was checked against
     max_output_tokens: int | None = None
     temperature: float | None = None
 
@@ -390,6 +401,11 @@ def _read_yaml(path: Path) -> dict[str, Any]:
     return data
 
 
+class H2SizeCheck(_Frozen):
+    reps: dict[float, int]  # effect (points) -> simulated datasets
+    bootstrap_draws: int = Field(gt=0)
+
+
 class PowerConfig(_Frozen):
     seed: int
     reps: int
@@ -401,6 +417,7 @@ class PowerConfig(_Frozen):
     steps: dict[str, float]
     style_steps: dict[str, float]
     effects_points: list[float]
+    h2_size_check: H2SizeCheck
 
 
 def load_power(path: Path | None = None) -> PowerConfig:

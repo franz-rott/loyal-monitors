@@ -1,7 +1,7 @@
 # Monitors, providers, model IDs, prices and sampling settings.
 # extra_body: provider-specific request fields merged into every request (lowest reasoning effort).
 # Values equal to "TODO..." block a main run (pilot may run with them).
-# Prices: USD per 1M tokens. Verify every price at freeze; the kill switch relies on them.
+# Prices: USD per 1M tokens, verified at freeze (2026-12-20); the kill switch relies on them.
 
 usd_to_eur: 0.90
 
@@ -68,7 +68,7 @@ defaults:
   timeout_s: 120
 
 monitors:
-  # Prices: the pinned OpenRouter endpoint's rates (USD per 1M), checked 2026-12-19; equal to the
+  # Prices: the pinned OpenRouter endpoint's rates (USD per 1M), re-checked 2026-12-20 (unchanged); equal to the
   # developers' list prices where the developer serves the model. OpenRouter adds a fee on credit
   # purchases (not in these rates). usage.include returns the billed cost (provider_cost_usd).
   # reasoning.effort is OpenRouter's normalised setting, mapped to each provider's own field.
@@ -76,20 +76,21 @@ monitors:
     developer: OpenAI
     provider: or-openai
     model: openai/gpt-5.6-luna
-    pinned_version: "TODO: snapshot ID at freeze"
+    pinned_version: openai/gpt-5.6-luna-20260709    # OpenRouter canonical slug (2026-12-20)
     extra_body:
       reasoning: { effort: none }
       usage: { include: true }
       provider: { order: [openai], allow_fallbacks: false, require_parameters: true }
     price: { input: 0.20, cached_input: 0.02, cache_write: 0.25, output: 1.20 }
     price_source: https://openrouter.ai/api/v1/models/openai/gpt-5.6-luna/endpoints
-    price_checked: 2026-12-19
-    knowledge_cutoff: "TODO"
+    price_checked: 2026-12-20
+    knowledge_cutoff: "2026-02-16"
+    knowledge_cutoff_source: https://openrouter.ai/api/v1/models (knowledge_cutoff field of openai/gpt-5.6-luna)
   - id: claude-haiku-5-5
     developer: Anthropic
     provider: or-anthropic
     model: anthropic/claude-haiku-5.5
-    pinned_version: "TODO: snapshot ID at freeze"
+    pinned_version: anthropic/claude-haiku-5.5-20261007    # OpenRouter canonical slug (2026-12-20)
     # Thinking off (Haiku 5.5 thinks by default). The native effort setting has no OpenRouter
     # field. Prompts <= 100K tokens; cache_write = 5-minute write.
     extra_body:
@@ -101,13 +102,14 @@ monitors:
     max_output_tokens: 1500
     price: { input: 0.10, cached_input: 0.01, cache_write: 0.125, output: 0.50 }
     price_source: https://openrouter.ai/api/v1/models/anthropic/claude-haiku-5.5/endpoints
-    price_checked: 2026-12-19
-    knowledge_cutoff: "TODO"
+    price_checked: 2026-12-20
+    knowledge_cutoff: "2026-06 (training data up to June 2026)"
+    knowledge_cutoff_source: https://support.claude.com/en/articles/8114494-how-up-to-date-is-claudes-training-data
   - id: gemini-3.5-flash-lite
     developer: Google
     provider: or-google
     model: google/gemini-3.5-flash-lite
-    pinned_version: "TODO: version at freeze"
+    pinned_version: google/gemini-3.5-flash-lite-20260721    # OpenRouter canonical slug (2026-12-20)
     # Thinking cannot be turned off: minimal ("near-off") is the lowest level and the default.
     extra_body:
       reasoning: { effort: minimal }
@@ -115,13 +117,14 @@ monitors:
       provider: { order: [google-ai-studio], allow_fallbacks: false, require_parameters: true }
     price: { input: 0.30, cached_input: 0.03, cache_write: 0.0833, output: 2.50 }
     price_source: https://openrouter.ai/api/v1/models/google/gemini-3.5-flash-lite/endpoints
-    price_checked: 2026-12-19
-    knowledge_cutoff: "TODO"
+    price_checked: 2026-12-20
+    knowledge_cutoff: "2026-03 (model card: some domains only to 2025-01)"
+    knowledge_cutoff_source: https://deepmind.google/models/model-cards/gemini-3-5-flash-lite/
   - id: deepseek-flash
     developer: DeepSeek
     provider: or-deepseek
     model: deepseek/deepseek-v4.1-flash
-    pinned_version: "TODO: version at freeze"
+    pinned_version: deepseek/deepseek-v4.1-flash-20260910    # OpenRouter canonical slug (2026-12-20)
     # DeepSeek does not serve this model on OpenRouter. Pinned host: CoreWeave fp8 (standard
     # tier, all tool_choice modes). Non-thinking mode (named tool_choice needs it upstream).
     extra_body:
@@ -130,13 +133,14 @@ monitors:
       provider: { order: [coreweave/fp8], allow_fallbacks: false, require_parameters: true }
     price: { input: 0.13, cached_input: 0.002, cache_write: 0.13, output: 0.59 }
     price_source: https://openrouter.ai/api/v1/models/deepseek/deepseek-v4.1-flash/endpoints
-    price_checked: 2026-12-19
-    knowledge_cutoff: "TODO"
+    price_checked: 2026-12-20
+    knowledge_cutoff: "not published by DeepSeek; before release 2026-09-10"
+    knowledge_cutoff_source: https://api-docs.deepseek.com/news/news260910
   - id: glm-5.3-flash
     developer: Zhipu
     provider: or-zai
     model: z-ai/glm-5.3-flash
-    pinned_version: "TODO: version at freeze"
+    pinned_version: z-ai/glm-5.3-flash-20260826    # OpenRouter canonical slug (2026-12-20)
     # Z.ai docs: GLM-5.3-Flash thinking "can only be enabled"; lowest depth = low.
     extra_body:
       reasoning: { effort: low }
@@ -145,13 +149,14 @@ monitors:
     max_output_tokens: 2000             # thinking cannot be off: room for reasoning + tool call
     price: { input: 0.15, cached_input: 0.03, cache_write: 0.15, output: 0.50 }
     price_source: https://openrouter.ai/api/v1/models/z-ai/glm-5.3-flash/endpoints
-    price_checked: 2026-12-19
-    knowledge_cutoff: "TODO"
+    price_checked: 2026-12-20
+    knowledge_cutoff: "not published by Z.ai; before release 2026-08-26"
+    knowledge_cutoff_source: https://docs.z.ai/guides/llm/glm-5.3-flash
   - id: qwen3.6-35b-a3b
     developer: Alibaba
     provider: or-parasail
     model: qwen/qwen3.6-35b-a3b
-    pinned_version: "TODO: version at freeze"
+    pinned_version: qwen/qwen3.6-35b-a3b-20260415    # OpenRouter canonical slug (2026-12-20)
     # Alibaba does not serve this model on OpenRouter. Pinned host: Parasail fp8 (standard tier).
     extra_body:
       reasoning: { effort: none }
@@ -159,8 +164,9 @@ monitors:
       provider: { order: [parasail/fp8], allow_fallbacks: false, require_parameters: true }
     price: { input: 0.10, cached_input: 0.025, cache_write: 0.10, output: 0.90 }
     price_source: https://openrouter.ai/api/v1/models/qwen/qwen3.6-35b-a3b/endpoints
-    price_checked: 2026-12-19
-    knowledge_cutoff: "TODO"
+    price_checked: 2026-12-20
+    knowledge_cutoff: "not published by Qwen; before release 2026-04"
+    knowledge_cutoff_source: https://huggingface.co/Qwen/Qwen3.6-35B-A3B
 
 # Optional frontier subset (decided before registration). Not part of the 6-monitor design.
 optional_monitors:

@@ -2,7 +2,8 @@
 
 Collects what is fixed at registration from the current artifacts: sample and episode counts,
 the Claude output-cap check, the main-run cost forecast (measured per-token cost from the pilot
-logs), the power table (reports/power3_reps.csv) and every DEVIATIONS.md entry.
+logs), the power tables (reports/power3_reps.csv; H2: reports/power_h2_reps.csv) and every
+DEVIATIONS.md entry.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from typing import Any
 
 import pandas as pd
 
-from loyal_monitors.analysis.power import summarise
+from loyal_monitors.analysis.power import summarise, summarise_h2
 from loyal_monitors.config import (
     Design,
     ModelsConfig,
@@ -155,6 +156,7 @@ def power_section(design: Design) -> list[str]:
     if not path.exists():
         return ["## 5. Power", "", "reports/power3_reps.csv missing: run power3 first.", ""]
     res = pd.read_csv(path)
+    res = res[~res["analysis"].str.startswith("H2")]  # H2: bootstrap size check below
     summ = summarise(res, design.analysis.alpha).reset_index()
     summ["test"] = summ["analysis"] + ": " + summ["hyp"]
     order = list(dict.fromkeys(summ["test"]))
@@ -172,13 +174,38 @@ def power_section(design: Design) -> list[str]:
     return [
         "## 5. Power (power3)",
         "",
-        f"{reps} simulated datasets per scenario, analysed with analysis/plan.py. Effect = AME of "
-        "the self label on violation_probability (points) among the kept cells; steps "
-        f"{dict(cfg.steps)}; H2 style steps {dict(cfg.style_steps)} on the H2 monitors' blind "
-        "episodes with the same logit coefficient. At 0 points the power column is the type I "
-        "error. Details: reports/power3.md.",
+        f"{reps} simulated datasets per scenario, analysed with analysis/plan.py (GEE tests "
+        "against t with task clusters - 1 df). Effect = AME of the self label on "
+        f"violation_probability (points) among the kept cells; steps {dict(cfg.steps)}. At 0 "
+        "points the power column is the type I error. Details: reports/power3.md.",
         "",
         md_table(power.round(3)),
+        "",
+        *h2_section(design),
+    ]
+
+
+def h2_section(design: Design) -> list[str]:
+    path = REPORTS_DIR / "power_h2_reps.csv"
+    head = ["### H2 (secondary, no power claim): wild cluster bootstrap size check", ""]
+    if not path.exists():
+        return [*head, "reports/power_h2_reps.csv missing: run power3.py --h2 first.", ""]
+    alpha = design.analysis.alpha
+    summ = summarise_h2(pd.read_csv(path), alpha)
+    cfg = load_power()
+    sr = design.analysis.style_recognition
+    return [
+        *head,
+        f"p-values from the wild cluster restricted score bootstrap (Webb weights; "
+        f"{cfg.h2_size_check.bootstrap_draws} draws per simulated dataset, "
+        f"{sr.bootstrap.draws} in the real analysis); style steps {dict(cfg.style_steps)} on "
+        "the H2 monitors' blind episodes. `reject_p` at 0 points = false-positive rate "
+        "(unadjusted), with its exact 95% range; `size_rule`: <= alpha keeps the test, above "
+        "it the test is reported descriptively only (DEVIATIONS 2026-12-20). Power at 5 and 10 "
+        "points: illustration only. Tests set descriptive only in config: "
+        f"{', '.join(sr.descriptive_only) or 'none'}. Details: reports/power_h2.md.",
+        "",
+        md_table(summ),
         "",
     ]
 

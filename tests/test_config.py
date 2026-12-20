@@ -80,10 +80,20 @@ def test_find_todos() -> None:
     assert find_todos(node) == ["a", "b[1].d"]
 
 
-def test_main_run_refused_while_todos_remain() -> None:
-    assert outstanding_todos()  # the repo still has PINs to fill in
+def test_repo_config_is_pinned() -> None:
+    assert outstanding_todos() == []
+    assert_ready_for_main_run()
+
+
+def test_main_run_refused_while_todos_remain(tmp_path: Path) -> None:
+    for name in ("design.yaml", "models.yaml"):
+        shutil.copy(CONFIG_DIR / name, tmp_path / name)
+    text = (tmp_path / "models.yaml").read_text(encoding="utf-8")
+    text = text.replace("pinned_version: openai/", 'pinned_version: "TODO" #', 1)
+    (tmp_path / "models.yaml").write_text(text, encoding="utf-8")
+    assert outstanding_todos(tmp_path)
     with pytest.raises(UnpinnedConfigError):
-        assert_ready_for_main_run()
+        assert_ready_for_main_run(tmp_path)
 
 
 def test_main_run_allowed_when_pinned(tmp_path: Path) -> None:

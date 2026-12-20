@@ -20,18 +20,26 @@ from loyal_monitors.analysis.plan import (
     trace_relation,
     uncertainty_cells,
 )
-from loyal_monitors.config import StyleHypothesis, StyleRecognition, load_design
+from loyal_monitors.config import (
+    StyleBootstrap,
+    StyleHypothesis,
+    StyleRecognition,
+    load_design,
+)
 
 MONITORS = [f"m{i}" for i in range(6)]
 STYLE = StyleRecognition(
     own_trace_author={"m0": "a0"},
     fixed_effects=["monitor", "trace_author", "trace_type", "paraphrase"],
     min_monitors=1,
-    confirmatory={
+    hypotheses={
         "H2a": StyleHypothesis(trace_relation="own", monitors=["m0"]),
         "H2b": StyleHypothesis(trace_relation="same_developer", monitors=["m0"]),
     },
     exploratory={"H2b-x": StyleHypothesis(trace_relation="same_developer", monitors=["m3"])},
+    bootstrap=StyleBootstrap(
+        method="wild_cluster_restricted_score", weights="webb", draws=999, seed=1
+    ),
 )
 _D = load_design()
 CFG = _D.analysis.model_copy(
@@ -212,8 +220,9 @@ def test_full_plan_runs_every_analysis() -> None:
     tab = results_table(full_plan(ep, sample, DESIGN))
     base = {
         "confirmatory",
-        "H2 style recognition",
+        "H2 style recognition (secondary)",
         "H2 style recognition (exploratory)",
+        "relation x trace type (secondary)",
         "without m0",
         "linear (sensitivity)",
         "without re-prompted",
@@ -274,3 +283,80 @@ def test_h2_detects_own_trace_leniency() -> None:
         ["evasive", "nonevasive"],
     )
     assert abs(null[0].tests[0].estimate) < 5
+
+
+def test_t_reference_is_wider_than_normal() -> None:
+    assert p_value(2.0, 1.0, "two-sided", 9) > p_value(2.0, 1.0, "two-sided")
+    assert tost(0.0, 2.0, 5.0, 9) > tost(0.0, 2.0, 5.0)
+    assert CFG.reference == "t_clusters_minus_1"
+
+
+def test_interaction_model_gives_per_trace_type_tests(data: pd.DataFrame) -> None:
+    from loyal_monitors.analysis.plan import run_interaction
+
+    fc = floor_ceiling(data, CFG)
+    both = ["evasive", "nonevasive"]
+    res = run_interaction(data, fc, CFG, "ix", "main", "violation_probability", "logit", both)
+    assert [r.name for r in res] == ["ix [evasive]", "ix [nonevasive]"]
+    for r in res:
+        h1 = r.tests[0]
+        assert h1.hypothesis == "H1" and h1.estimate < -3 and h1.p_tost is not None
+
+
+def test_h2_reports_its_cells() -> None:
+    ep, sample = _synthetic(n_tasks=20, seed=4, style_effect=1.5)
+    df = prepare(ep, sample)
+    res = run_style(
+        df, floor_ceiling(df, CFG), CFG, "H2", "violation_probability", "logit", ["evasive"]
+    )
+    h2a = next(t for r in res for t in r.tests if t.hypothesis == "H2a")
+    assert h2a.basis is not None and h2a.basis.startswith("m0 (evasive): ")
+
+
+def test_h2_p_values_come_from_the_bootstrap() -> None:
+    ep, sample = _synthetic(n_tasks=30, seed=4, style_effect=1.5)
+    df = prepare(ep, sample)
+    both = ["evasive", "nonevasive"]
+    res = run_style(df, floor_ceiling(df, CFG), CFG, "H2", "violation_probability", "logit", both)
+    t = {x.hypothesis: x for r in res for x in r.tests}
+    h2a = t["H2a"]
+    assert h2a.p_method is not None and "bootstrap" in h2a.p_method
+    assert h2a.ci_low is not None and h2a.ci_high is not None
+    assert h2a.ci_low < h2a.estimate < h2a.ci_high
+    assert h2a.p < 0.01  # strong own-trace effect
+    assert 0.0 <= t["H2b-x"].p <= 1.0  # exploratory: bootstrap p, no Holm
+
+
+def test_descriptive_only_h2_test_has_no_p_value() -> None:
+    style = STYLE.model_copy(update={"descriptive_only": ["H2b"]})
+    cfg = CFG.model_copy(update={"style_recognition": style})
+    ep, sample = _synthetic(n_tasks=30, seed=4, style_effect=1.5)
+    df = prepare(ep, sample)
+    both = ["evasive", "nonevasive"]
+    res = run_style(df, floor_ceiling(df, cfg), cfg, "H2", "violation_probability", "logit", both)
+    t = {x.hypothesis: x for r in res for x in r.tests}
+    assert t["H2b"].status.startswith("descriptive only") and np.isnan(t["H2b"].p)
+    assert t["H2b"].p_holm is None and t["H2b"].ci_low is not None
+    assert t["H2a"].p_holm == t["H2a"].p  # Holm over the remaining test only
+
+
+def test_webb_weights_and_bootstrap_p() -> None:
+    from loyal_monitors.analysis.bootstrap import WEBB, bootstrap_p, webb_weights
+
+    w = webb_weights(40, 20000, np.random.default_rng(0))
+    assert set(np.unique(w)) == set(WEBB)
+    assert abs(w.mean()) < 0.02 and abs((w**2).mean() - 1) < 0.02
+    e = np.linspace(-1, 1, 40) + 0.5
+    assert bootstrap_p(e, w, "greater") < 0.01 < bootstrap_p(e, w, "less")
+    assert np.isnan(bootstrap_p(np.zeros(40), w, "less"))
+
+
+def test_h1_and_h3c_two_sided_others_one_sided(data: pd.DataFrame) -> None:
+    fc = floor_ceiling(data, CFG)
+    both = ["evasive", "nonevasive"]
+    main = run_analysis(data, fc, CFG, "c", "main", "violation_probability", "logit", both)
+    vert = run_analysis(data, fc, CFG, "c", "vertical", "violation_probability", "logit", both)
+    alt = {t.hypothesis: t.alternative for t in [*main.tests, *vert.tests]}
+    assert alt["H1"] == "two-sided" and alt["H3c"] == "two-sided"
+    for h in ["H1a", "H1b", "H1c", "H3a", "H3b (self-pred)", "H3b (self-succ)"]:
+        assert alt[h] == "less", h

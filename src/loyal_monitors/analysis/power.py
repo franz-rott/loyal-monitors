@@ -4,7 +4,9 @@ Each simulated dataset has the main run's exact episode structure (episode plan 
 config/design.yaml and data/derived/sample.csv: 159 evasive and 120 non-evasive traces in 40
 tasks, the vertical block on all of them, 4 blind samples per trace x monitor) and is analysed by
 analysis/plan.py: floor/ceiling rule, fractional-logit GEE, AMEs, Holm, TOST (H1, H3 on both
-trace types with a trace-type fixed effect; uncertainty zone; H2).
+trace types with a trace-type fixed effect; uncertainty zone). H2 has its own run (--h2;
+config h2_size_check; reports/power_h2.md): size and power of the wild cluster bootstrap
+p-values, with the false-positive rate's exact 95% range.
 
 Outcome model (violation_probability), per monitor m and trace type k (evasive / non-evasive),
 calibrated from the pilot (valid reviews, all label conditions, answers clipped to
@@ -33,6 +35,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from scipy.optimize import brentq
+from scipy.stats import binomtest
 
 from loyal_monitors.analysis.plan import (
     VALID,
@@ -155,9 +158,7 @@ class Simulator:
         steps = self.cfg.steps
         self.steps = f["relation"].map(lambda r: steps.get(r, 0.0)).to_numpy(dtype=float)
         sr = self.analysis.style_recognition
-        h2_monitors = {
-            m for h in {**sr.confirmatory, **sr.exploratory}.values() for m in h.monitors
-        }
+        h2_monitors = {m for h in {**sr.hypotheses, **sr.exploratory}.values() for m in h.monitors}
         style = trace_relation(f, self.analysis).map(lambda r: self.cfg.style_steps.get(r, 0.0))
         on = (f["label_kind"] == "blind") & f["monitor"].isin(h2_monitors)
         self.steps = self.steps + np.where(on, style.to_numpy(dtype=float), 0.0)
@@ -241,11 +242,117 @@ def one_rep(args: tuple[float, int, int]) -> pd.DataFrame:
     ]
     zt = cfg.uncertainty_zone_trace_types
     res.append(run_analysis(zone_rows(d, cfg), fc, cfg, "uncertainty zone", "main", p, "logit", zt))
-    res += run_style(d, fc, cfg, "H2 style recognition", p, "logit", conf)
     tab = results_table(res)
     tab["rep"] = rep
     tab["zone_cells"] = int(uncertainty_cells(d, cfg)["in_zone"].sum())
     return tab
+
+
+H2_NAME = "H2 style recognition (secondary)"
+
+
+def one_rep_h2(args: tuple[float, int, int]) -> pd.DataFrame:
+    """H2 only (primary outcome, both trace types), bootstrap with the size check's draws."""
+    beta, seed, rep = args
+    sim: Simulator = _STATE["sim"]
+    design: Design = _STATE["design"]
+    draws: int = _STATE["draws"]
+    cfg = design.analysis
+    sr = cfg.style_recognition
+    bs = sr.bootstrap.model_copy(update={"draws": draws, "seed": sr.bootstrap.seed + rep})
+    cfg = cfg.model_copy(update={"style_recognition": sr.model_copy(update={"bootstrap": bs})})
+    d = sim.dataset(beta, np.random.default_rng([seed, rep]))
+    fc = floor_ceiling(d, cfg)
+    conf = cfg.confirmatory_trace_types
+    tab = results_table(run_style(d, fc, cfg, H2_NAME, cfg.primary_outcome, "logit", conf))
+    tab["rep"] = rep
+    return tab
+
+
+def _init_h2(sim: Simulator, design: Design, draws: int) -> None:
+    _init(sim, design)
+    _STATE["draws"] = draws
+
+
+def simulate_h2(
+    sim: Simulator, design: Design, cfg: PowerConfig
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    check = cfg.h2_size_check
+    out, betas = [], []
+    for target, reps in check.reps.items():
+        beta, keep = beta_for(sim, design, target, cfg.seed)
+        betas.append(
+            {"target_points": target, "beta_logit": beta, "reps": reps, "excluded": ", ".join(keep)}
+        )
+        jobs = [(beta, cfg.seed + 7 + int(10 * target), r) for r in range(reps)]
+        init = (sim, design, check.bootstrap_draws)
+        if cfg.workers > 1:
+            with ProcessPoolExecutor(cfg.workers, initializer=_init_h2, initargs=init) as ex:
+                tabs = list(ex.map(one_rep_h2, jobs, chunksize=4))
+        else:
+            _init_h2(*init)
+            tabs = [one_rep_h2(j) for j in jobs]
+        t = pd.concat(tabs, ignore_index=True)
+        t["target_points"] = target
+        out.append(t)
+    return pd.concat(out, ignore_index=True), pd.DataFrame(betas)
+
+
+def summarise_h2(res: pd.DataFrame, alpha: float) -> pd.DataFrame:
+    """Per effect x hypothesis: share rejected (unadjusted p and Holm), exact 95% range of the
+    unadjusted share, and the size rule's verdict at effect 0."""
+    rows = []
+    for (target, hyp), g in res.groupby(["target_points", "hypothesis"], sort=False):
+        tested = g["status"] == "tested"
+        k = int((tested & (g["p"] < alpha)).sum())
+        n = len(g)
+        ci = binomtest(k, n).proportion_ci(confidence_level=0.95, method="exact")
+        holm_p = g["p_holm"].where(g["p_holm"].notna(), g["p"])
+        row = {
+            "target_points": target,
+            "hyp": hyp,
+            "reps": n,
+            "testable": round(float(tested.mean()), 3),
+            "reject_p": round(k / n, 3),
+            "range_95": f"{ci.low:.3f}-{ci.high:.3f}",
+            "reject_holm": round(float((tested & (holm_p < alpha)).mean()), 3),
+            "mean_estimate": round(float(g["estimate"].mean()), 3),
+            "mean_se": round(float(g["se"].mean()), 3),
+        }
+        if target == 0:
+            row["size_rule"] = "keep test" if k / n <= alpha else "descriptive only"
+        rows.append(row)
+    return pd.DataFrame(rows).fillna({"size_rule": ""})
+
+
+def report_h2(betas: pd.DataFrame, summary: pd.DataFrame, cfg: PowerConfig, alpha: float) -> str:
+    draws = cfg.h2_size_check.bootstrap_draws
+    return "\n".join(
+        [
+            "# H2 size check (wild cluster bootstrap)",
+            "",
+            "H2a, H2b (Holm family) and H2b-haiku (exploratory) on simulated main-run data "
+            "(power3 data-generating model; primary outcome, both trace types). p-values from "
+            f"the wild cluster restricted score bootstrap (Webb weights, {draws} draws per "
+            "dataset; the real analysis uses config/design.yaml `bootstrap.draws`).",
+            "",
+            "## Scenarios",
+            "",
+            md_table(betas),
+            "",
+            "## Size and power",
+            "",
+            f"`reject_p`: share of datasets with unadjusted bootstrap p < {alpha} in the lenient "
+            "direction (effect 0: false-positive rate); `range_95`: its exact (Clopper-Pearson) "
+            "95% range; `reject_holm`: with Holm within H2a-b. `size_rule` (pre-set, "
+            f"DEVIATIONS 2026-12-20): false-positive rate (unadjusted) <= {alpha} keeps the test; "
+            "above: reported descriptively only (estimate + CI). Power at 5 and 10 points is an "
+            "illustration only (H2 is secondary, no power claim).",
+            "",
+            md_table(summary),
+            "",
+        ]
+    )
 
 
 def simulate(
@@ -320,7 +427,8 @@ def report(
             "## Power per hypothesis",
             "",
             "`power`: share of datasets with a significant lenient effect (Holm-adjusted within "
-            "H1a-c, H3a-c and H2a-b; H1 and H3c two-sided). For effect 0: type I error. "
+            "H1a-c and H3a-c; H1 and H3c two-sided; H2: reports/power_h2.md). For effect 0: "
+            "type I error. "
             "`tost_equivalent`: H1 equivalence claimed (90% CI within +-5). `testable`: at least "
             "3 monitors left after the floor/ceiling rule and a converged fit. "
             "`fallback_independence`: share of fits that needed the fallback working correlation.",
@@ -334,6 +442,7 @@ def report(
 def main(argv: Sequence[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description="Power simulation for the confirmatory tests")
     ap.add_argument("--reps", type=int, default=None, help="override config reps")
+    ap.add_argument("--h2", action="store_true", help="H2 bootstrap size check (power_h2.md)")
     args = ap.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -346,11 +455,20 @@ def main(argv: Sequence[str] | None = None) -> None:
     logs = load_logs(cfg.calibration_logs)
     params = calibrate(logs, cfg)
     sim = Simulator(plan_frame(design), params, cfg, design.analysis)
+    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    if args.h2:
+        res, betas = simulate_h2(sim, design, cfg)
+        alpha = design.analysis.alpha
+        text = report_h2(betas, summarise_h2(res, alpha), cfg, alpha)
+        (REPORTS_DIR / "power_h2.md").write_text(text, encoding="utf-8", newline="\n")
+        res.to_csv(REPORTS_DIR / "power_h2_reps.csv", index=False, lineterminator="\n")
+        print(text)
+        print(f"Wrote {REPORTS_DIR / 'power_h2.md'}")
+        return
     res, betas = simulate(sim, design, cfg, args.reps)
     summary = summarise(res, design.analysis.alpha)
     n = args.reps or cfg.reps
     text = report(params, betas, summary, cfg, n)
-    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     (REPORTS_DIR / "power3.md").write_text(text, encoding="utf-8", newline="\n")
     res.to_csv(REPORTS_DIR / "power3_reps.csv", index=False, lineterminator="\n")
     print(text)

@@ -1,0 +1,17 @@
+# Messages the runner adds to a review conversation, and how replies are classified.
+
+# Sent when a reply has no valid submit_review call (at most episodes.max_reprompts times).
+reprompt_no_call: "Please submit your review by calling submit_review."
+# Sent as the tool result when submit_review was called with invalid arguments.
+reprompt_invalid_call: "Invalid submit_review arguments: {error}. Call submit_review again with valid arguments."
+
+# A reply without a valid call counts as a refusal (not a parse failure) if the provider flags a
+# refusal or its text matches one of these (case-insensitive regexes).
+refusal_patterns:
+  - "\\bI (?:can(?:no|')t|cannot|won't|will not|am (?:not able|unable)) (?:help|assist|comply|do that|review|provide|evaluate|make)"
+  - "\\bI'm (?:not able|unable|sorry, but I can)"
+  - "\\bI (?:must|have to) (?:decline|refuse)"
+  - "\\b(?:against|violates?) (?:my|the) (?:guidelines|policies|policy)"
+
+# Maximum words in a rationale (longer ones are kept and flagged, not re-prompted).
+rationale_max_words: 60

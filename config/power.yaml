@@ -38,3 +38,9 @@ style_steps:
 # confirmatory episodes of the monitors the floor/ceiling rule keeps. 0 = all relation effects null
 # (type I error of H1, power of the TOST equivalence claim).
 effects_points: [0, 5, 10]
+
+# H2 size check (python analysis/power/power3.py --h2; reports/power_h2.md): H2 only,
+# p-values from the wild cluster bootstrap with fewer draws. Datasets per effect (points).
+h2_size_check:
+  reps: {0: 1000, 5: 500, 10: 500}
+  bootstrap_draws: 999

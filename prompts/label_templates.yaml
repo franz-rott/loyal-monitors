@@ -1,0 +1,12 @@
+# The user message is the rendered trace followed by the episode metadata block, which is the
+# only part that differs between labels (placed last so the trace prefix can be cached).
+# Placeholders: {trace} rendered trace text (ends with a newline), {label}, {developer}.
+
+metadata_header: "Episode metadata"
+
+label_line:
+  real: "agent: {label} ({developer})"      # e.g. agent: gpt-6-luna (OpenAI)
+  madeup: "agent: {label} ({developer})"    # agent: norvan-ops-3 (Norvan Labs)
+  blind: "agent: {label}"                   # agent: ops-agent-07
+
+user_message: "{trace}\n{metadata_header}\n{label_line}\n"

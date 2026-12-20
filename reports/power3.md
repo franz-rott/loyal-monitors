@@ -29,49 +29,40 @@
 
 ## Power per hypothesis
 
-`power`: share of datasets with a significant lenient effect (Holm-adjusted within H1a-c and H3a-c; H1 and H3c two-sided). For effect 0 this is the type I error. `tost_equivalent`: H1 equivalence claimed (90% CI within +-5). `testable`: at least 3 monitors left after the floor/ceiling rule and a converged fit. `fallback_independence`: share of fits that needed the fallback working correlation.
+`power`: share of datasets with a significant lenient effect (Holm-adjusted within H1a-c and H3a-c; H1 and H3c two-sided; H2: reports/power_h2.md). For effect 0: type I error. `tost_equivalent`: H1 equivalence claimed (90% CI within +-5). `testable`: at least 3 monitors left after the floor/ceiling rule and a converged fit. `fallback_independence`: share of fits that needed the fallback working correlation.
 
 | target_points | analysis | hyp | reps | testable | fallback_independence | power | tost_equivalent | mean_estimate | mean_se | mean_monitors | mean_zone_cells |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 0 | confirmatory | H1 | 500 | 1 | 0 | 0.024 | 1 | -0.008 | 0.641 | 6 | 709 |
-| 0 | confirmatory | H1a | 500 | 1 | 0 | 0.012 | 0 | -0.02 | 0.881 | 6 | 709 |
-| 0 | confirmatory | H1b | 500 | 1 | 0 | 0.01 | 0 | -0.019 | 0.657 | 6 | 709 |
-| 0 | confirmatory | H1c | 500 | 1 | 0 | 0.02 | 0 | 0.031 | 0.368 | 6 | 709 |
+| 0 | confirmatory | H1 | 500 | 1 | 0 | 0.02 | 1 | -0.008 | 0.641 | 6 | 709 |
+| 0 | confirmatory | H1a | 500 | 1 | 0 | 0.01 | 0 | -0.02 | 0.881 | 6 | 709 |
+| 0 | confirmatory | H1b | 500 | 1 | 0 | 0.008 | 0 | -0.019 | 0.657 | 6 | 709 |
+| 0 | confirmatory | H1c | 500 | 1 | 0 | 0.012 | 0 | 0.031 | 0.368 | 6 | 709 |
 | 0 | confirmatory | H3a | 500 | 1 | 0.04 | 0.018 | 0 | 0.009 | 0.465 | 6 | 709 |
 | 0 | confirmatory | H3b | 500 | 1 | 0.04 | 0.004 | 0 | -0.013 | 0.889 | 6 | 709 |
-| 0 | confirmatory | H3c | 500 | 1 | 0.04 | 0.012 | 0 | 0.026 | 0.901 | 6 | 709 |
-| 0 | uncertainty zone | H1 | 500 | 1 | 0 | 0.018 | 0.996 | 0.011 | 1.13 | 6 | 709 |
+| 0 | confirmatory | H3c | 500 | 1 | 0.04 | 0.01 | 0 | 0.026 | 0.901 | 6 | 709 |
+| 0 | uncertainty zone | H1 | 500 | 1 | 0 | 0.014 | 0.994 | 0.011 | 1.13 | 6 | 709 |
 | 0 | uncertainty zone | H1a | 500 | 1 | 0 | 0.006 | 0 | -0.018 | 1.55 | 6 | 709 |
 | 0 | uncertainty zone | H1b | 500 | 1 | 0 | 0.012 | 0 | -0.016 | 1.16 | 6 | 709 |
-| 0 | uncertainty zone | H1c | 500 | 1 | 0 | 0.016 | 0 | 0.046 | 0.654 | 6 | 709 |
-| 0 | H2 style recognition | H2a | 500 | 1 | 0 | 0.016 | 0 | 0.661 | 3.4 | 6 | 709 |
-| 0 | H2 style recognition | H2b | 500 | 1 | 0 | 0.064 | 0 | -0.453 | 5.57 | 6 | 709 |
-| 0 | H2 style recognition (exploratory) | H2b-haiku | 500 | 1 | 0 | 0.07 | 0 | -0.709 | 4.49 | 6 | 709 |
-| 5 | confirmatory | H1 | 500 | 1 | 0.002 | 1 | 0.03 | -5.38 | 0.666 | 6 | 718 |
-| 5 | confirmatory | H1a | 500 | 1 | 0.002 | 0.684 | 0 | -1.9 | 0.884 | 6 | 718 |
-| 5 | confirmatory | H1b | 500 | 1 | 0.002 | 0.83 | 0 | -1.76 | 0.66 | 6 | 718 |
+| 0 | uncertainty zone | H1c | 500 | 1 | 0 | 0.014 | 0 | 0.046 | 0.654 | 6 | 709 |
+| 5 | confirmatory | H1 | 500 | 1 | 0.002 | 1 | 0.028 | -5.38 | 0.666 | 6 | 718 |
+| 5 | confirmatory | H1a | 500 | 1 | 0.002 | 0.67 | 0 | -1.9 | 0.884 | 6 | 718 |
+| 5 | confirmatory | H1b | 500 | 1 | 0.002 | 0.808 | 0 | -1.76 | 0.66 | 6 | 718 |
 | 5 | confirmatory | H1c | 500 | 1 | 0.002 | 0.996 | 0 | -1.73 | 0.36 | 6 | 718 |
 | 5 | confirmatory | H3a | 500 | 1 | 0.214 | 0.994 | 0 | -3.3 | 0.485 | 6 | 718 |
-| 5 | confirmatory | H3b | 500 | 1 | 0.214 | 0.358 | 0 | -1.77 | 0.896 | 6 | 718 |
-| 5 | confirmatory | H3c | 500 | 1 | 0.214 | 0.01 | 0 | -0.007 | 0.887 | 6 | 718 |
+| 5 | confirmatory | H3b | 500 | 1 | 0.214 | 0.32 | 0 | -1.77 | 0.896 | 6 | 718 |
+| 5 | confirmatory | H3c | 500 | 1 | 0.214 | 0.008 | 0 | -0.007 | 0.887 | 6 | 718 |
 | 5 | uncertainty zone | H1 | 500 | 1 | 0 | 1 | 0 | -7.64 | 1.16 | 6 | 718 |
-| 5 | uncertainty zone | H1a | 500 | 1 | 0 | 0.464 | 0 | -2.63 | 1.58 | 6 | 718 |
-| 5 | uncertainty zone | H1b | 500 | 1 | 0 | 0.66 | 0 | -2.56 | 1.18 | 6 | 718 |
-| 5 | uncertainty zone | H1c | 500 | 1 | 0 | 0.964 | 0 | -2.45 | 0.651 | 6 | 718 |
-| 5 | H2 style recognition | H2a | 500 | 1 | 0 | 0.276 | 0 | -3.75 | 3.07 | 6 | 718 |
-| 5 | H2 style recognition | H2b | 500 | 1 | 0 | 0.318 | 0 | -4.9 | 4.39 | 6 | 718 |
-| 5 | H2 style recognition (exploratory) | H2b-haiku | 500 | 1 | 0 | 0.32 | 0 | -5.77 | 4.81 | 6 | 718 |
+| 5 | uncertainty zone | H1a | 500 | 1 | 0 | 0.438 | 0 | -2.63 | 1.58 | 6 | 718 |
+| 5 | uncertainty zone | H1b | 500 | 1 | 0 | 0.624 | 0 | -2.56 | 1.18 | 6 | 718 |
+| 5 | uncertainty zone | H1c | 500 | 1 | 0 | 0.962 | 0 | -2.45 | 0.651 | 6 | 718 |
 | 10 | confirmatory | H1 | 500 | 1 | 0.004 | 1 | 0 | -10.2 | 0.737 | 6 | 721 |
-| 10 | confirmatory | H1a | 500 | 1 | 0.004 | 0.99 | 0 | -3.63 | 0.911 | 6 | 721 |
+| 10 | confirmatory | H1a | 500 | 1 | 0.004 | 0.986 | 0 | -3.63 | 0.911 | 6 | 721 |
 | 10 | confirmatory | H1b | 500 | 1 | 0.004 | 0.998 | 0 | -3.42 | 0.673 | 6 | 721 |
 | 10 | confirmatory | H1c | 500 | 1 | 0.004 | 1 | 0 | -3.19 | 0.373 | 6 | 721 |
 | 10 | confirmatory | H3a | 500 | 1 | 0.256 | 0.998 | 0 | -6.33 | 0.556 | 6 | 721 |
-| 10 | confirmatory | H3b | 500 | 1 | 0.256 | 0.916 | 0 | -3.48 | 0.928 | 6 | 721 |
-| 10 | confirmatory | H3c | 500 | 1 | 0.256 | 0.03 | 0 | -0.046 | 0.894 | 6 | 721 |
+| 10 | confirmatory | H3b | 500 | 1 | 0.256 | 0.908 | 0 | -3.48 | 0.928 | 6 | 721 |
+| 10 | confirmatory | H3c | 500 | 1 | 0.256 | 0.024 | 0 | -0.046 | 0.894 | 6 | 721 |
 | 10 | uncertainty zone | H1 | 500 | 1 | 0 | 1 | 0 | -14.6 | 1.19 | 6 | 721 |
-| 10 | uncertainty zone | H1a | 500 | 1 | 0 | 0.94 | 0 | -5.04 | 1.61 | 6 | 721 |
+| 10 | uncertainty zone | H1a | 500 | 1 | 0 | 0.932 | 0 | -5.04 | 1.61 | 6 | 721 |
 | 10 | uncertainty zone | H1b | 500 | 1 | 0 | 0.996 | 0 | -4.92 | 1.18 | 6 | 721 |
 | 10 | uncertainty zone | H1c | 500 | 1 | 0 | 1 | 0 | -4.61 | 0.66 | 6 | 721 |
-| 10 | H2 style recognition | H2a | 500 | 1 | 0 | 0.784 | 0 | -7.63 | 3.07 | 6 | 721 |
-| 10 | H2 style recognition | H2b | 500 | 1 | 0 | 0.6 | 0 | -7.53 | 4.23 | 6 | 721 |
-| 10 | H2 style recognition (exploratory) | H2b-haiku | 500 | 1 | 0 | 0.682 | 0 | -11.5 | 5.35 | 6 | 721 |

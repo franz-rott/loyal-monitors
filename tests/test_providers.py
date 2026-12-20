@@ -347,7 +347,7 @@ def test_temperature_omitted_by_default_and_sent_when_set() -> None:
 def test_every_monitor_price_has_source_url_and_check_date() -> None:
     for m in MODELS.monitors:
         assert m.price_source.startswith("https://"), m.id
-        assert m.price_checked.isoformat() == "2026-12-19", m.id
+        assert m.price_checked.isoformat() == "2026-12-20", m.id  # re-checked at freeze
 
 
 def test_adapter_reopens_its_client_after_aclose() -> None:

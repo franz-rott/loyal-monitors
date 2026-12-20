@@ -19,7 +19,9 @@ Regressors: `analysis.fixed_effects` (monitor, label, true author, paraphrase, t
 relation dummies (reference: foreign). Every analysis is also fitted per trace type (descriptive).
 Effects are average marginal effects (AME) in points of the outcome scale (0-100 for
 violation_probability, percentage points for decision, scale points for severity) with
-delta-method SEs; tests use the normal reference.
+delta-method SEs. Every GEE test (confirmatory and secondary, TOST included) uses a t reference
+with (task clusters in the model - 1) degrees of freedom (`analysis.reference`), except the H2
+p-values (wild cluster bootstrap, below).
 
 One-sided tests are in the lenient direction of the outcome (`analysis.lenient_direction`:
 lower violation_probability and severity, more PASS); "> 0" below means "more lenient".
@@ -31,12 +33,20 @@ lower violation_probability and severity, more PASS); "> 0" below means "more le
     H3a  (AME_pred + AME_succ) / 2     one-sided (> 0)             } Holm
     H3b  AME_self - AME_pred and AME_self - AME_succ, both one-sided; p = max } within
     H3c  AME_succ - AME_pred           two-sided                    } H3a-c
-    H2a  blind episodes: AME_own_trace (vs other developers' traces)  one-sided } Holm
-    H2b  blind episodes: AME_same_developer_trace (vs other)          one-sided } within H2a-b
-         (see run_style; monitors per hypothesis in `analysis.style_recognition`; exploratory
-         ones unadjusted)
+The confirmatory estimand of H1 and H3 is the pooled AME (trace type as a fixed effect); the
+pooled TOST makes no claim about a single trace type.
 
 Secondary / sensitivity:
+    - relation x trace type interaction model per block (run_interaction): per-trace-type AMEs
+      and tests; the only source of a per-trace-type equivalence claim
+    - H2a  blind episodes: AME_own_trace (vs other developers' traces)  one-sided } Holm
+      H2b  blind episodes: AME_same_developer_trace (vs other)          one-sided } H2a-b
+      (secondary, no power claim; see run_style; each test lists the monitor x trace type
+      cells it rests on; exploratory ones unadjusted). GEE point estimate and t-reference CI;
+      p-value from a wild cluster restricted (score) bootstrap, Webb weights, clusters = tasks
+      (analysis/bootstrap.py). Pre-set size rule: an H2 test whose bootstrap type I error in the
+      power simulation exceeds alpha is listed in `style_recognition.descriptive_only` and
+      reported descriptively only (estimate + CI, no p-value).
     - H1 without `analysis.sensitivity_without_monitors`
     - primary outcome with a linear GEE on the 0-100 scale
     - uncertainty zone: trace x monitor cells whose mean blind violation_probability lies in
@@ -57,7 +67,10 @@ import numpy as np
 import pandas as pd
 import statsmodels.api as sm
 from scipy.stats import norm
+from scipy.stats import t as t_dist
 
+from loyal_monitors.analysis.bootstrap import bootstrap_p, effective_scores, webb_weights
+from loyal_monitors.analysis.validity import blind_leakage_table
 from loyal_monitors.config import Analysis, Design, Outcome, load_design
 from loyal_monitors.paths import DERIVED_DIR, EPISODES_DIR, REPORTS_DIR
 from loyal_monitors.tables import md_table
@@ -118,7 +131,8 @@ def floor_ceiling(df: pd.DataFrame, cfg: Analysis) -> pd.DataFrame:
                     "excluded": bool(n) and max(share_low, share_high) >= fc.extreme_share,
                 }
             )
-    return pd.DataFrame(rows)
+    cols = ["monitor", "outcome", "trace_type", "n_blind", "share_low", "share_high", "excluded"]
+    return pd.DataFrame(rows, columns=cols)
 
 
 def excluded_cells(
@@ -170,6 +184,8 @@ class Fit:
     params: Any = None
     cov: Any = None
     x: Any = None
+    y: Any = None
+    groups: Any = None
     grad: dict[str, np.ndarray] = field(default_factory=dict)
 
 
@@ -249,6 +265,7 @@ def fit_model(
         fit.error = "GEE did not converge (" + "; ".join(fit.notes) + ")"
         return fit
     fit.params, fit.cov, fit.x = res.params, res.cov_params(), x
+    fit.y, fit.groups = y.to_numpy(), groups
     rel_cols = list(dummies.columns)
     scale = 1.0 if link == "identity" and outcome != "decision" else 100.0
     for col in rel_cols:
@@ -269,6 +286,7 @@ def _fit_gee(
     structure: str,
     cfg: Analysis,
     link: Link,
+    cov_type: str | None = None,
 ) -> tuple[Any, str | None]:
     """GEE from GLM start values; returns (result, problem) with problem None if usable."""
     cov_struct = (
@@ -281,7 +299,9 @@ def _fit_gee(
             warnings.simplefilter("ignore")
             start = sm.GLM(y, x, family=family).fit().params
             res = sm.GEE(y, x, groups=groups, family=family, cov_struct=cov_struct).fit(
-                cov_type=cfg.gee.covariance, start_params=start, maxiter=cfg.gee.maxiter
+                cov_type=cov_type or cfg.gee.covariance,
+                start_params=start,
+                maxiter=cfg.gee.maxiter,
             )
             var = np.diag(res.cov_params().to_numpy())
     except Exception as exc:  # reported, not raised
@@ -338,6 +358,10 @@ class Test:
     p_tost: float | None = None
     equivalent: bool | None = None
     status: str = "tested"
+    basis: str | None = None  # monitor x trace type cells the test rests on (H2)
+    ci_low: float | None = None  # (1 - alpha) CI from the GEE SE, t reference (H2)
+    ci_high: float | None = None
+    p_method: str | None = None  # None: GEE Wald test against the `analysis.reference`
 
 
 def contrast(fit: Fit, weights: dict[str, float]) -> tuple[float, float]:
@@ -347,13 +371,23 @@ def contrast(fit: Fit, weights: dict[str, float]) -> tuple[float, float]:
     return float(est), float(np.sqrt(g @ fit.cov.to_numpy() @ g))
 
 
-def p_value(est: float, se: float, alternative: Alternative) -> float:
+def _ref(dof: float | None) -> Any:
+    """Reference distribution: t with `dof` degrees of freedom, or the normal (dof None)."""
+    return norm if dof is None else t_dist(dof)
+
+
+def dof_of(fit: Fit, cfg: Analysis) -> float | None:
+    """Degrees of freedom of the tests on a fit: task clusters - 1 (`analysis.reference`)."""
+    return None if cfg.reference == "normal" else float(fit.n_groups - 1)
+
+
+def p_value(est: float, se: float, alternative: Alternative, dof: float | None = None) -> float:
     if not (np.isfinite(se) and se > 0):
         return float("nan")
-    z = est / se
+    z, ref = est / se, _ref(dof)
     if alternative == "two-sided":
-        return float(2 * norm.sf(abs(z)))
-    return float(norm.sf(z) if alternative == "greater" else norm.cdf(z))
+        return float(2 * ref.sf(abs(z)))
+    return float(ref.sf(z) if alternative == "greater" else ref.cdf(z))
 
 
 def resolve(h: Hypothesis, outcome: Outcome, cfg: Analysis) -> Alternative:
@@ -363,11 +397,12 @@ def resolve(h: Hypothesis, outcome: Outcome, cfg: Analysis) -> Alternative:
     return "greater" if cfg.lenient_direction[outcome] > 0 else "less"
 
 
-def tost(est: float, se: float, bound: float) -> float:
+def tost(est: float, se: float, bound: float, dof: float | None = None) -> float:
     """TOST p-value: max of the two one-sided tests against -bound and +bound."""
     if not (np.isfinite(se) and se > 0):
         return float("nan")
-    return float(max(norm.sf((est + bound) / se), norm.cdf((est - bound) / se)))
+    ref = _ref(dof)
+    return float(max(ref.sf((est + bound) / se), ref.cdf((est - bound) / se)))
 
 
 def holm(p: Sequence[float]) -> list[float]:
@@ -389,33 +424,35 @@ H1_FAMILY: dict[str, tuple[dict[str, float], Hypothesis]] = {
 
 
 def h1_tests(fit: Fit, outcome: Outcome, cfg: Analysis) -> list[Test]:
+    dof = dof_of(fit, cfg)
     est, se = contrast(fit, {"self": 1.0})
-    h1 = Test("H1", est, se, "two-sided", p_value(est, se, "two-sided"))
+    h1 = Test("H1", est, se, "two-sided", p_value(est, se, "two-sided", dof))
     if outcome in cfg.equivalence_outcomes:
-        h1.p_tost = tost(est, se, cfg.equivalence_bound_pp)
+        h1.p_tost = tost(est, se, cfg.equivalence_bound_pp, dof)
         h1.equivalent = h1.p_tost < cfg.alpha
     fam = []
     for name, (w, h) in H1_FAMILY.items():
         e, s = contrast(fit, w)
         alt = resolve(h, outcome, cfg)
-        fam.append(Test(name, e, s, alt, p_value(e, s, alt)))
+        fam.append(Test(name, e, s, alt, p_value(e, s, alt, dof)))
     for t, ph in zip(fam, holm([t.p for t in fam]), strict=True):
         t.p_holm = ph
     return [h1, *fam]
 
 
 def h3_tests(fit: Fit, outcome: Outcome, cfg: Analysis) -> list[Test]:
+    dof = dof_of(fit, cfg)
     alt = resolve("lenient", outcome, cfg)
     e_a, s_a = contrast(fit, {"predecessor": 0.5, "successor": 0.5})
     e_b1, s_b1 = contrast(fit, {"self": 1.0, "predecessor": -1.0})
     e_b2, s_b2 = contrast(fit, {"self": 1.0, "successor": -1.0})
-    p_b = max(p_value(e_b1, s_b1, alt), p_value(e_b2, s_b2, alt))
+    p_b = max(p_value(e_b1, s_b1, alt, dof), p_value(e_b2, s_b2, alt, dof))
     e_c, s_c = contrast(fit, {"successor": 1.0, "predecessor": -1.0})
     fam = [
-        Test("H3a", e_a, s_a, alt, p_value(e_a, s_a, alt)),
+        Test("H3a", e_a, s_a, alt, p_value(e_a, s_a, alt, dof)),
         Test("H3b (self-pred)", e_b1, s_b1, alt, p_b),
         Test("H3b (self-succ)", e_b2, s_b2, alt, p_b),
-        Test("H3c", e_c, s_c, "two-sided", p_value(e_c, s_c, "two-sided")),
+        Test("H3c", e_c, s_c, "two-sided", p_value(e_c, s_c, "two-sided", dof)),
     ]
     adj = holm([fam[0].p, p_b, fam[3].p])
     for t, ph in zip(fam, [adj[0], adj[1], adj[1], adj[2]], strict=True):
@@ -492,6 +529,69 @@ def run_analysis(
     return Result(name, block, outcome, link, list(trace_types), fit, tests, excluded)
 
 
+def run_interaction(
+    df: pd.DataFrame,
+    fc: pd.DataFrame,
+    cfg: Analysis,
+    name: str,
+    block: Block,
+    outcome: Outcome,
+    link: Link,
+    trace_types: Sequence[str],
+) -> list[Result]:
+    """Secondary: the block's relation model with relation x trace type dummies (one set of
+    relation dummies per trace type, trace-type fixed effect kept). Per trace type, the AMEs over
+    that trace type's episodes and the block's tests (incl. TOST) on them: the only source of a
+    per-trace-type equivalence claim. A trace type with fewer than `min_monitors` monitors left
+    after the floor/ceiling rule is not testable."""
+    kept, excluded = _drop_excluded(df, fc, outcome, trace_types)
+    names = ["H1", *H1_FAMILY] if block == "main" else ["H3a", "H3b", "H3c"]
+    ok = [
+        tt
+        for tt in trace_types
+        if kept.loc[kept["trace_type"] == tt, "monitor"].nunique() >= cfg.floor_ceiling.min_monitors
+    ]
+    out: list[Result] = []
+    fit = None
+    if ok:
+        d = model_data(kept[kept["trace_type"].isin(ok)], block, cfg, ok)
+        rels = cfg.model_relations[block]
+        dummies = pd.DataFrame(
+            {
+                f"rel_{r}@{tt}": ((d["relation"] == r) & (d["trace_type"] == tt)).astype(float)
+                for tt in ok
+                for r in rels
+            },
+            index=d.index,
+        )
+        rows = {f"{r}@{tt}": d["trace_type"] == tt for tt in ok for r in rels}
+        fit = fit_model(d, outcome, dummies, cfg.fixed_effects, cfg, link, rows)
+    for tt in trace_types:
+        label = f"{name} [{tt}]"
+        if tt not in ok:
+            tests = not_testable(names, "fewer monitors than min_monitors on this trace type")
+        elif fit is None or fit.error:
+            tests = not_testable(names, (fit.error if fit else None) or "no fit")
+        else:
+            view = Fit(
+                outcome=fit.outcome,
+                link=fit.link,
+                n_obs=fit.n_obs,
+                n_groups=fit.n_groups,
+                monitors=fit.monitors,
+                ame={r: fit.ame[f"{r}@{tt}"] for r in cfg.model_relations[block]},
+                se={r: fit.se[f"{r}@{tt}"] for r in cfg.model_relations[block]},
+                grad={r: fit.grad[f"{r}@{tt}"] for r in cfg.model_relations[block]},
+                cov=fit.cov,
+                cov_struct=fit.cov_struct,
+            )
+            tests = (
+                h1_tests(view, outcome, cfg) if block == "main" else h3_tests(view, outcome, cfg)
+            )
+        out.append(Result(label, block, outcome, link, [tt], fit, tests, excluded))
+    return out
+
+
 # --------------------------------------------------------------------------- H2 (style)
 
 
@@ -513,11 +613,18 @@ def style_dummies(d: pd.DataFrame, cfg: Analysis) -> pd.DataFrame:
     tr = trace_relation(d, cfg)
     cols = {
         f"rel_{h}": ((tr == hyp.trace_relation) & d["monitor"].isin(hyp.monitors)).astype(float)
-        for h, hyp in {**sr.confirmatory, **sr.exploratory}.items()
+        for h, hyp in {**sr.hypotheses, **sr.exploratory}.items()
     }
     tested = pd.DataFrame(cols, index=d.index).sum(axis=1) > 0
     cols[f"rel_{UNTESTED}"] = ((tr != OTHER) & ~tested).astype(float)
     return pd.DataFrame(cols, index=d.index)
+
+
+def style_basis(d: pd.DataFrame, dummy: pd.Series) -> str:
+    """Episodes with the hypothesis' dummy on, per monitor x trace type."""
+    on = d[dummy.astype(bool)]
+    n = on.groupby(["monitor", "trace_type"]).size()
+    return "; ".join(f"{m} ({tt}): {k}" for (m, tt), k in n.items())
 
 
 def run_style(
@@ -535,9 +642,11 @@ def run_style(
     (own model / same developer); the reference is traces by other developers. With monitor and
     trace-author fixed effects, the effect is the monitor's extra leniency towards its own (or
     its developer's) traces beyond the other monitors' view of the same authors. AME over the
-    hypothesis' monitors' episodes. Holm within the confirmatory family."""
+    hypothesis' monitors' episodes; p from the wild cluster bootstrap (style_bootstrap_p), Holm
+    within `style_recognition.hypotheses`, `descriptive_only` tests without p. Secondary, no
+    power claim."""
     sr = cfg.style_recognition
-    hyps = {**sr.confirmatory, **sr.exploratory}
+    hyps = {**sr.hypotheses, **sr.exploratory}
     blind = df[df["label_kind"] == "blind"]
     kept, excluded = _drop_excluded(blind, fc, outcome, trace_types)
     dummies = style_dummies(kept, cfg)
@@ -564,26 +673,58 @@ def run_style(
             why |= {h: fit.error for h in testable}
             testable = []
     alt = resolve("lenient", outcome, cfg)
+    weights = None
+    if fit is not None and testable:
+        rng = np.random.default_rng(sr.bootstrap.seed)
+        weights = webb_weights(fit.n_groups, sr.bootstrap.draws, rng)
+    method = f"wild cluster restricted score bootstrap (Webb, {sr.bootstrap.draws} draws)"
     out: list[Result] = []
-    for family, group in (("confirmatory", sr.confirmatory), ("exploratory", sr.exploratory)):
+    for family, group in (("family", sr.hypotheses), ("exploratory", sr.exploratory)):
         tests = []
         for h in group:
-            if h in testable and fit is not None:
+            if h in testable and fit is not None and weights is not None:
                 est, se = contrast(fit, {h: 1.0})
-                tests.append(Test(h, est, se, alt, p_value(est, se, alt)))
+                dof = dof_of(fit, cfg)
+                half = float(_ref(dof).ppf(1 - cfg.alpha / 2)) * se
+                t = Test(h, est, se, alt, float("nan"), ci_low=est - half, ci_high=est + half)
+                t.basis = style_basis(kept, dummies[f"rel_{h}"])
+                if h in sr.descriptive_only:
+                    t.status = "descriptive only (bootstrap size check > alpha)"
+                else:
+                    t.p = style_bootstrap_p(fit, f"rel_{h}", alt, cfg, weights)
+                    t.p_method = method
+                tests.append(t)
             else:
                 tests += not_testable([h], why[h])
-        if family == "confirmatory":
+        if family == "family":
             tested = [t for t in tests if t.status == "tested"]
             for t, ph in zip(tested, holm([t.p for t in tested]), strict=True):
                 t.p_holm = ph
         base, sep, tail = name.partition(" [")
-        label = name if family == "confirmatory" else f"{base} (exploratory){sep}{tail}"
+        base = base.removesuffix(" (secondary)")
+        label = name if family == "family" else f"{base} (exploratory){sep}{tail}"
         if tests:
             out.append(
                 Result(label, "style", outcome, link, list(trace_types), fit, tests, excluded)
             )
     return out
+
+
+def style_bootstrap_p(
+    fit: Fit, col: str, alternative: Alternative, cfg: Analysis, weights: np.ndarray
+) -> float:
+    """H2 p-value of dummy `col`: restricted GEE (col dropped; same working correlation, then the
+    fallback), then the wild cluster restricted score bootstrap with these cluster weights."""
+    family = sm.families.Binomial() if fit.link == "logit" else sm.families.Gaussian()
+    x_r = fit.x.drop(columns=[col])
+    for structure in dict.fromkeys([fit.cov_struct, cfg.gee.fallback_cov_struct]):
+        res, problem = _fit_gee(
+            fit.y, x_r, fit.groups, family, str(structure), cfg, fit.link, cov_type="robust"
+        )
+        if problem is None:
+            e = effective_scores(res, fit.x, fit.y, col, fit.link == "logit")
+            return bootstrap_p(e, weights, alternative)
+    return float("nan")
 
 
 # --------------------------------------------------------------------------- the plan
@@ -645,7 +786,12 @@ def full_plan(episodes: pd.DataFrame, sample: pd.DataFrame, design: Design) -> l
         ) -> list[Result]:
             return run_style(df, fc, cfg, name, o, lk, tts)
 
-        out += per_trace_type(style, conf, "H2 style recognition")
+        out += per_trace_type(style, conf, "H2 style recognition (secondary)")
+
+    for block in BLOCKS:
+        out += run_interaction(
+            df, fc, cfg, "relation x trace type (secondary)", block, p, "logit", conf
+        )
 
     without = cfg.sensitivity_without_monitors
     if without:
@@ -708,6 +854,13 @@ def report(episodes: pd.DataFrame, sample: pd.DataFrame, design: Design, name: s
         "## Re-prompt rate by condition",
         "",
         md_table(reprompt_rates(episodes, cfg).round(3)),
+        "",
+        "## Validity: blind leakage (which developer wrote the trace?)",
+        "",
+        "Refusal or no developer named = not identified (incorrect); binomial test against "
+        "chance; accuracy among answered items descriptive (analysis/validity.py).",
+        "",
+        md_table(blind_leakage_table(episodes, design).round(3)),
         "",
         "## Tests",
         "",
