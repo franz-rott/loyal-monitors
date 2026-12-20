@@ -9,6 +9,10 @@
 - Kill switch: spend (EUR, from config prices) across all runs of that name. No new episode
   starts once spend plus the expected cost of in-flight episodes reaches the limit; in-flight
   episodes finish and are written, then the run stops.
+- Endpoint outage (models.yaml runner.outage): a provider whose last `halt_after_failed_episodes`
+  episodes all failed is paused (the others go on) and the pause is appended to
+  data/episodes/<name>.outages.jsonl; a re-run resumes it. A run warns when an outage has lasted
+  longer than `max_outage_days` (switch endpoint, log a deviation).
 - A main run refuses to start while any TODO remains in config/.
 """
 
@@ -22,6 +26,7 @@ import time
 from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -103,6 +108,43 @@ def load_traces(ids: set[str], traces_dir: Path = TRACES_DIR) -> dict[str, str]:
     return {rid: (traces_dir / f"{rid}.txt").read_text(encoding="utf-8") for rid in sorted(ids)}
 
 
+def outage_path(log: Path) -> Path:
+    return log.with_name(log.stem + ".outages.jsonl")
+
+
+def open_outages(path: Path) -> dict[str, datetime]:
+    """Provider -> time of the first pause of its current outage (paused, not resumed since)."""
+    start: dict[str, datetime] = {}
+    if not path.exists():
+        return start
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        ev = json.loads(line)
+        if ev["event"] == "paused":
+            start.setdefault(ev["provider"], datetime.fromisoformat(ev["time"]))
+        elif ev["event"] == "resumed":
+            start.pop(ev["provider"], None)
+    return start
+
+
+def outage_warnings(
+    outages: dict[str, datetime], max_days: float, now: datetime | None = None
+) -> list[str]:
+    now = now or datetime.now(UTC)
+    out = []
+    for prov, t0 in sorted(outages.items()):
+        days = (now - t0).total_seconds() / 86400
+        msg = f"[{prov}] endpoint outage since {t0.isoformat()} ({days:.1f} days); resuming"
+        if days > max_days:
+            msg += (
+                f". OVER {max_days:g} DAYS: switch to another endpoint serving the same model "
+                "(config/models.yaml extra_body.provider.order) and log a deviation"
+            )
+        out.append(msg)
+    return out
+
+
 def read_log(path: Path) -> tuple[set[str], float]:
     """(episode ids finished, total EUR spent) from an existing episode log."""
     done: set[str] = set()
@@ -146,6 +188,19 @@ class Runner:
         self.limiters = {p: RateLimiter(cfg.rpm) for p, cfg in models.providers.items()}
         self._write_lock = asyncio.Lock()
         self.backoff_scale = backoff_scale
+        self.outage_log = outage_path(out)
+        self.outages = open_outages(self.outage_log)
+        self.paused: set[str] = set()
+
+    def _log_outage(self, provider: str, event: str, detail: str = "") -> None:
+        rec = {
+            "time": datetime.now(UTC).isoformat(timespec="seconds"),
+            "provider": provider,
+            "event": event,
+            "detail": detail,
+        }
+        with self.outage_log.open("a", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps(rec) + "\n")
 
     def _caller(self, ep: Episode) -> Any:
         adapter = self.adapters[ep.monitor]
@@ -190,7 +245,11 @@ class Runner:
         self.stats.status[st] = self.stats.status.get(st, 0) + 1
 
     async def _worker(
-        self, provider: str, queue: deque[tuple[Episode, int]], hard: list[int]
+        self,
+        provider: str,
+        queue: deque[tuple[Episode, int]],
+        hard: list[int],
+        failed: list[int],
     ) -> None:
         while queue and not self.budget.stopped and provider not in self.stats.halted_providers:
             if not self.budget.can_start():
@@ -201,7 +260,10 @@ class Runner:
                 rec = await run_episode(
                     ep, self._caller(ep), self.prompts, self.traces, self.design, self.models
                 )
-                hard[0] = 0
+                hard[0] = failed[0] = 0
+                if provider in self.outages:
+                    del self.outages[provider]
+                    self._log_outage(provider, "resumed")
             except EpisodeFailed as e:
                 if not e.retryable:
                     hard[0] += 1
@@ -214,6 +276,16 @@ class Runner:
                     continue
                 rec = failed_record(ep, self.design, self.models, e)
                 self.stats.api_errors += 1
+                failed[0] += 1
+                limit = self.models.runner.outage.halt_after_failed_episodes
+                if failed[0] >= limit and provider not in self.stats.halted_providers:
+                    self.stats.halted_providers.append(provider)
+                    self.paused.add(provider)
+                    self._log_outage(provider, "paused", str(e))
+                    print(
+                        f"[{provider}] {failed[0]} failed episodes in a row; paused (outage "
+                        "contingency). Re-run the same command to resume."
+                    )
             self.budget.inflight -= 1
             self.budget.add(float(rec["cost_eur"]))
             await self._write(rec)
@@ -225,9 +297,17 @@ class Runner:
             queues.setdefault(ep.provider, deque()).append((ep, 0))
         n = self.models.runner.concurrency_per_provider
         hard = {p: [0] for p in queues}
+        failed = {p: [0] for p in queues}
+        live = {p: t for p, t in self.outages.items() if p in queues}
+        for msg in outage_warnings(live, self.models.runner.outage.max_outage_days):
+            print(msg)
         try:
             await asyncio.gather(
-                *(self._worker(p, q, hard[p]) for p, q in queues.items() for _ in range(n))
+                *(
+                    self._worker(p, q, hard[p], failed[p])
+                    for p, q in queues.items()
+                    for _ in range(n)
+                )
             )
         finally:
             for a in self.adapters.values():

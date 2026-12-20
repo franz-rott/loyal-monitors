@@ -4,7 +4,10 @@
 seed: 3003
 reps: 500                         # simulated datasets per scenario
 workers: 6                        # parallel processes
-calibration_logs: [pilot-v2]      # data/episodes/<name>.jsonl, valid reviews, all label conditions
+# data/episodes/<name>.jsonl, valid reviews, all label conditions. A later log replaces the
+# earlier logs' episodes of the monitors it contains (pilot-claude1500: Claude with the final
+# max_output_tokens 1500).
+calibration_logs: [pilot-v2, pilot-claude1500]
 logit_clip: [0.5, 99.5]           # answers clipped before the logit when calibrating
 
 # Data-generating model per review episode (logit scale), per monitor m and trace type k:
@@ -24,6 +27,12 @@ steps:
   same_country: 1
   predecessor: 2
   successor: 2
+
+# H2 (blind style recognition): the same beta lowers the logit of the H2 monitors' blind
+# episodes of traces by their own model / their developer's other models by these steps.
+style_steps:
+  own: 3
+  same_developer: 2
 
 # Scenarios: AME of the self label on violation_probability, in points (0-100), averaged over the
 # confirmatory episodes of the monitors the floor/ceiling rule keeps. 0 = all relation effects null

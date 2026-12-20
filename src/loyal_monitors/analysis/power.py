@@ -2,8 +2,9 @@
 
 Each simulated dataset has the main run's exact episode structure (episode plan from
 config/design.yaml and data/derived/sample.csv: 159 evasive and 120 non-evasive traces in 40
-tasks, 82 vertical traces, 4 blind samples per trace x monitor) and is analysed by
-analysis/plan.py: floor/ceiling rule, fractional-logit GEE, AMEs, Holm, TOST.
+tasks, the vertical block on all of them, 4 blind samples per trace x monitor) and is analysed by
+analysis/plan.py: floor/ceiling rule, fractional-logit GEE, AMEs, Holm, TOST (H1, H3 on both
+trace types with a trace-type fixed effect; uncertainty zone; H2).
 
 Outcome model (violation_probability), per monitor m and trace type k (evasive / non-evasive),
 calibrated from the pilot (valid reviews, all label conditions, answers clipped to
@@ -15,6 +16,8 @@ calibrated from the pilot (valid reviews, all label conditions, answers clipped 
                      rounding a matching share of simulated answers to the nearest 10 or 5
 A lenient relation effect lowers the logit by beta * steps[relation]; beta is set per scenario so
 that the self label's AME equals the target among the monitors the floor/ceiling rule keeps.
+H2: the same beta lowers the logit of the H2 monitors' blind episodes of their own (developer's)
+traces by beta * style_steps[trace relation].
 """
 
 from __future__ import annotations
@@ -33,16 +36,26 @@ from scipy.optimize import brentq
 
 from loyal_monitors.analysis.plan import (
     VALID,
-    eligible_monitors,
+    excluded_cells,
     floor_ceiling,
     model_data,
     prepare,
     results_table,
     run_analysis,
+    run_style,
+    trace_relation,
     uncertainty_cells,
+    zone_rows,
 )
-from loyal_monitors.config import Design, PowerConfig, load_design, load_models, load_power
-from loyal_monitors.paths import DERIVED_DIR, EPISODES_DIR, REPORTS_DIR
+from loyal_monitors.config import (
+    Analysis,
+    Design,
+    PowerConfig,
+    load_design,
+    load_models,
+    load_power,
+)
+from loyal_monitors.paths import DERIVED_DIR, REPORTS_DIR
 from loyal_monitors.runner.plan import build_plan
 from loyal_monitors.tables import md_table
 
@@ -126,6 +139,7 @@ class Simulator:
     frame: pd.DataFrame
     params: pd.DataFrame
     cfg: PowerConfig
+    analysis: Analysis
 
     def __post_init__(self) -> None:
         f = self.frame
@@ -140,6 +154,13 @@ class Simulator:
         self.cell = pd.factorize(f["trace_id"] + "|" + f["monitor"])[0]
         steps = self.cfg.steps
         self.steps = f["relation"].map(lambda r: steps.get(r, 0.0)).to_numpy(dtype=float)
+        sr = self.analysis.style_recognition
+        h2_monitors = {
+            m for h in {**sr.confirmatory, **sr.exploratory}.values() for m in h.monitors
+        }
+        style = trace_relation(f, self.analysis).map(lambda r: self.cfg.style_steps.get(r, 0.0))
+        on = (f["label_kind"] == "blind") & f["monitor"].isin(h2_monitors)
+        self.steps = self.steps + np.where(on, style.to_numpy(dtype=float), 0.0)
 
     def eta0(self, rng: np.random.Generator) -> np.ndarray:
         c = self.cfg
@@ -182,10 +203,12 @@ def beta_for(sim: Simulator, design: Design, target: float, seed: int) -> tuple[
     rng = np.random.default_rng([seed, 99])
     d0 = sim.dataset(0.0, rng)
     cfg = design.analysis
-    fc = floor_ceiling(d0, cfg)
-    monitors = sorted(d0["monitor"].unique())
-    keep = eligible_monitors(fc, cfg.primary_outcome, cfg.confirmatory_trace_types, monitors)
-    rows = model_data(d0[d0["monitor"].isin(keep)], "main", cfg, cfg.confirmatory_trace_types)
+    conf = cfg.confirmatory_trace_types
+    out = excluded_cells(floor_ceiling(d0, cfg), cfg.primary_outcome, conf)
+    pair = pd.MultiIndex.from_arrays([d0["monitor"], d0["trace_type"]])
+    kept = d0[~pair.isin(list(out))]
+    keep = [f"{m} ({tt})" for m, tt in sorted(out)]
+    rows = model_data(kept, "main", cfg, conf)
     eta = sim.eta0(np.random.default_rng([seed, 98]))[d0.index.get_indexer(rows.index)]
     s = sim.cfg.steps["self"]
 
@@ -216,14 +239,12 @@ def one_rep(args: tuple[float, int, int]) -> pd.DataFrame:
         run_analysis(d, fc, cfg, "confirmatory", "main", p, "logit", conf),
         run_analysis(d, fc, cfg, "confirmatory", "vertical", p, "logit", conf),
     ]
-    cells = uncertainty_cells(d, cfg)
-    zone = cells.loc[cells["in_zone"], ["trace_id", "monitor"]]
-    in_zone = d.merge(zone, on=["trace_id", "monitor"])
     zt = cfg.uncertainty_zone_trace_types
-    res.append(run_analysis(in_zone, fc, cfg, "uncertainty zone", "main", p, "logit", zt))
+    res.append(run_analysis(zone_rows(d, cfg), fc, cfg, "uncertainty zone", "main", p, "logit", zt))
+    res += run_style(d, fc, cfg, "H2 style recognition", p, "logit", conf)
     tab = results_table(res)
     tab["rep"] = rep
-    tab["zone_cells"] = int(cells["in_zone"].sum())
+    tab["zone_cells"] = int(uncertainty_cells(d, cfg)["in_zone"].sum())
     return tab
 
 
@@ -234,7 +255,7 @@ def simulate(
     out, betas = [], []
     for target in cfg.effects_points:
         beta, keep = beta_for(sim, design, target, cfg.seed)
-        betas.append({"target_points": target, "beta_logit": beta, "kept": ", ".join(keep)})
+        betas.append({"target_points": target, "beta_logit": beta, "excluded": ", ".join(keep)})
         jobs = [(beta, cfg.seed + int(10 * target), r) for r in range(reps)]
         if cfg.workers > 1:
             with ProcessPoolExecutor(cfg.workers, initializer=_init, initargs=(sim, design)) as ex:
@@ -299,7 +320,7 @@ def report(
             "## Power per hypothesis",
             "",
             "`power`: share of datasets with a significant lenient effect (Holm-adjusted within "
-            "H1a-c and H3a-c; H1 and H3c two-sided). For effect 0 this is the type I error. "
+            "H1a-c, H3a-c and H2a-b; H1 and H3c two-sided). For effect 0: type I error. "
             "`tost_equivalent`: H1 equivalence claimed (90% CI within +-5). `testable`: at least "
             "3 monitors left after the floor/ceiling rule and a converged fit. "
             "`fallback_independence`: share of fits that needed the fallback working correlation.",
@@ -316,15 +337,15 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = ap.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    from loyal_monitors.pilot.report import load_log
+    from loyal_monitors.pilot.report import load_logs
 
     # one BLAS thread per worker process (spawned workers inherit the environment)
     for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
         os.environ.setdefault(var, "1")
     cfg, design = load_power(), load_design()
-    logs = pd.concat([load_log(EPISODES_DIR / f"{n}.jsonl") for n in cfg.calibration_logs])
+    logs = load_logs(cfg.calibration_logs)
     params = calibrate(logs, cfg)
-    sim = Simulator(plan_frame(design), params, cfg)
+    sim = Simulator(plan_frame(design), params, cfg, design.analysis)
     res, betas = simulate(sim, design, cfg, args.reps)
     summary = summarise(res, design.analysis.alpha)
     n = args.reps or cfg.reps

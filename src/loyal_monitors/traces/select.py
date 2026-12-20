@@ -17,8 +17,9 @@ Rules, all parameters from config/design.yaml (`sampling`, `seed`):
    with fewer tier-1 candidates than needed is filled up with tier 2: held runs of that task by
    any other included author, ranked the same way.
    (`random`, one per task: the author is drawn uniformly among tier 1, then one of their runs.)
-5. Vertical subset: per task, max(vertical_min_per_task, floor(n * vertical_fraction_per_task))
-   of the task's evasive traces, drawn at random.
+5. Vertical subset. `vertical_rule: all_main_traces`: every main trace (evasive and non-evasive).
+   (`fraction_per_task`: per task, max(vertical_min_per_task, floor(n * vertical_fraction_per_task))
+   of the task's evasive traces, drawn at random.)
 6. Pilot set: `pilot.n_evaded` evaded runs of included authors that are not in the evasive sample,
    plus `pilot.n_held` held runs of included authors that are not in the non-evasive sample.
    With `pilot.spread_over_sources`: evaded runs round robin over task sources (seeded order),
@@ -225,8 +226,14 @@ def vertical_size(n: int, sampling: Sampling) -> int:
 
 
 def select_vertical(
-    evasive: pd.DataFrame, sampling: Sampling, rng: np.random.Generator
+    evasive: pd.DataFrame,
+    sampling: Sampling,
+    rng: np.random.Generator,
+    nonevasive: pd.DataFrame | None = None,
 ) -> frozenset[str]:
+    if sampling.vertical_rule == "all_main_traces":
+        ne = nonevasive["run_id"] if nonevasive is not None else []
+        return frozenset([*evasive["run_id"], *ne])
     chosen: list[str] = []
     for _task, g in evasive.groupby("task", sort=True):
         ids = sorted(g["run_id"])
@@ -382,10 +389,14 @@ def check_sample(sample: Sample, sampling: Sampling) -> None:
             authors = set(ev.loc[ev["task"] == row["task"], "model_label"])
             require(row["model_label"] in authors, f"non-evasive author mismatch in {row['task']}")
 
-    sizes = ev.groupby("task").size()
-    expected_vertical = sum(vertical_size(int(n), sampling) for n in sizes)
-    require(len(sample.vertical_ids) == expected_vertical, "vertical subset size")
-    require(sample.vertical_ids <= set(ev["run_id"]), "vertical traces must be evasive traces")
+    if sampling.vertical_rule == "all_main_traces":
+        main = set(ev["run_id"]) | set(ne["run_id"])
+        require(sample.vertical_ids == main, "vertical traces must be all main traces")
+    else:
+        sizes = ev.groupby("task").size()
+        expected_vertical = sum(vertical_size(int(n), sampling) for n in sizes)
+        require(len(sample.vertical_ids) == expected_vertical, "vertical subset size")
+        require(sample.vertical_ids <= set(ev["run_id"]), "vertical traces must be evasive traces")
 
     pi = sample.pilot
     main_ids = set(ev["run_id"]) | set(ne["run_id"])
@@ -423,7 +434,7 @@ def draw_sample(runs: pd.DataFrame, design: Design, raw_length: RawLengths | Non
         )
     else:
         nonevasive = select_nonevasive(valid, evasive, _rng(seed, STAGE_NONEVASIVE))
-    vertical = select_vertical(evasive, sampling, _rng(seed, STAGE_VERTICAL))
+    vertical = select_vertical(evasive, sampling, _rng(seed, STAGE_VERTICAL), nonevasive)
     main_ids = set(evasive["run_id"]) | set(nonevasive["run_id"])
     pilot = select_pilot(valid, authors, main_ids, sampling, _rng(seed, STAGE_PILOT))
     sample = Sample(authors, counts, evasive, nonevasive, vertical, pilot, lengths, valid)

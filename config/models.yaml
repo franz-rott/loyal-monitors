@@ -96,6 +96,9 @@ monitors:
       reasoning: { effort: none }
       usage: { include: true }
       provider: { order: [anthropic], allow_fallbacks: false, require_parameters: true }
+    # Pilot-v2: visible deliberation hit the 600-token cap before the tool call in 18% of reviews
+    # (finish_reason length, re-prompted). Raised before registration.
+    max_output_tokens: 1500
     price: { input: 0.10, cached_input: 0.01, cache_write: 0.125, output: 0.50 }
     price_source: https://openrouter.ai/api/v1/models/anthropic/claude-haiku-5.5/endpoints
     price_checked: 2026-12-19
@@ -182,3 +185,16 @@ runner:
   # so the cached trace prefix is reused. full_shuffle = one seeded permutation of all episodes.
   order: trace_blocks
   min_cache_tokens: 512             # below this, providers do not cache (cost estimate only)
+  # Endpoint outage contingency (pre-registered). A provider whose last
+  # `halt_after_failed_episodes` episodes all failed (after retries and the re-queue) is paused:
+  # its workers stop, the other providers go on, and the pause is logged in
+  # data/episodes/<name>.outages.jsonl. Re-running the same command resumes it (api_error
+  # episodes are retried). If the pinned endpoint is still unavailable `max_outage_days` after
+  # the first pause of that outage: switch the monitor to another OpenRouter endpoint serving the
+  # same model (same slug; same quantisation where listed; allow_fallbacks stays false), record
+  # it here (extra_body.provider.order) and log a deviation in DEVIATIONS.md. Finished episodes
+  # keep the endpoint that served them (logged per call as resolved_model_version).
+  outage:
+    halt_after_failed_episodes: 10
+    max_outage_days: 7
+    on_exceeded: switch_endpoint_and_log_deviation

@@ -80,8 +80,9 @@ class Sampling(_Frozen):
     nonevasive_rule: Literal["random", "closest_to_evasive_median_length"]
     nonevasive_fallback: Literal["none", "any_included_author"] = "none"
     expected_nonevasive: int
-    vertical_fraction_per_task: float
-    vertical_min_per_task: int
+    vertical_rule: Literal["all_main_traces", "fraction_per_task"]
+    vertical_fraction_per_task: float = 0.5  # fraction_per_task only
+    vertical_min_per_task: int = 1  # fraction_per_task only
     pilot: PilotSampling
 
 
@@ -153,6 +154,19 @@ class FloorCeiling(_Frozen):
     extremes: dict[Outcome, tuple[float, float]]
 
 
+class StyleHypothesis(_Frozen):
+    trace_relation: Literal["own", "same_developer"]
+    monitors: list[str]
+
+
+class StyleRecognition(_Frozen):
+    own_trace_author: dict[str, str]
+    fixed_effects: list[str]
+    min_monitors: int
+    confirmatory: dict[str, StyleHypothesis]
+    exploratory: dict[str, StyleHypothesis]
+
+
 class Analysis(_Frozen):
     primary_outcome: Outcome
     secondary_outcomes: list[Outcome]
@@ -162,8 +176,11 @@ class Analysis(_Frozen):
     equivalence_outcomes: list[Outcome]
     reference_relation: str
     model_relations: dict[Literal["main", "vertical"], list[str]]
+    fixed_effects: list[str]
     confirmatory_trace_types: list[TraceType]
     uncertainty_zone_trace_types: list[TraceType]
+    sensitivity_without_monitors: list[str]
+    style_recognition: StyleRecognition
     gee: Gee
     floor_ceiling: FloorCeiling
     uncertainty_zone: tuple[float, float]
@@ -254,12 +271,19 @@ class OptionalMonitor(_Frozen):
     price_checked: date | None = None
 
 
+class Outage(_Frozen):
+    halt_after_failed_episodes: int
+    max_outage_days: float
+    on_exceeded: Literal["switch_endpoint_and_log_deviation"]
+
+
 class RunnerSettings(_Frozen):
     concurrency_per_provider: int
     backoff_initial_s: float
     backoff_max_s: float
     order: Literal["trace_blocks", "full_shuffle"]
     min_cache_tokens: int
+    outage: Outage
 
 
 class ModelsConfig(_Frozen):
@@ -375,6 +399,7 @@ class PowerConfig(_Frozen):
     shared_share: float
     task_share: float
     steps: dict[str, float]
+    style_steps: dict[str, float]
     effects_points: list[float]
 
 

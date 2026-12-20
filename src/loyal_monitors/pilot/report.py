@@ -17,7 +17,7 @@ import pandas as pd
 from scipy.stats import binomtest
 
 from loyal_monitors.analysis.plan import floor_ceiling
-from loyal_monitors.config import Design, load_design, load_models
+from loyal_monitors.config import Design, ModelsConfig, load_design, load_models
 from loyal_monitors.paths import DERIVED_DIR, EPISODES_DIR, REPORTS_DIR
 from loyal_monitors.tables import md_table
 
@@ -35,6 +35,21 @@ def load_log(path: Path) -> pd.DataFrame:
     df = pd.DataFrame(list(rows.values()))
     tok = pd.json_normalize(df["tokens"].tolist()).add_prefix("tok_")
     return pd.concat([df.drop(columns=["tokens"]), tok], axis=1)
+
+
+def combine_logs(logs: Sequence[pd.DataFrame]) -> pd.DataFrame:
+    """Later logs replace the earlier logs' episodes of the monitors they contain."""
+    out = pd.DataFrame()
+    for log in logs:
+        if len(out):
+            out = out[~out["monitor"].isin(set(log["monitor"]))]
+        out = pd.concat([out, log], ignore_index=True)
+    return out
+
+
+def load_logs(names: Sequence[str]) -> pd.DataFrame:
+    """data/episodes/<name>.jsonl for each name, combined with `combine_logs`."""
+    return combine_logs([load_log(EPISODES_DIR / f"{n}.jsonl") for n in names])
 
 
 def pct(x: float) -> str:
@@ -102,6 +117,56 @@ def probability_section(valid: pd.DataFrame, design: Design) -> list[str]:
         "",
     ]
     return lines
+
+
+def cost_table(df: pd.DataFrame, models: ModelsConfig) -> pd.DataFrame:
+    """Tokens and cost per monitor over all episodes of a log; cost per 1M input tokens."""
+    gm = df.groupby("monitor")
+    cost = pd.DataFrame(
+        {
+            "episodes": gm.size(),
+            "input_tokens": gm["tok_input_tokens"].sum(),
+            "cached_tokens": gm["tok_cached_tokens"].sum(),
+            "cache_write_tokens": gm["tok_cache_write_tokens"].sum(),
+            "output_tokens": gm["tok_output_tokens"].sum(),
+            "reasoning_tokens": gm["tok_reasoning_tokens"].sum(),
+            "cost_usd": gm["cost_usd"].sum(),
+            "provider_cost_usd": gm["provider_cost_usd"].sum(min_count=1),
+        }
+    )
+    cost["cache_hit_rate"] = cost["cached_tokens"] / cost["input_tokens"]
+    cost["usd_per_1M_input"] = 1e6 * cost["cost_usd"] / cost["input_tokens"]
+    prices = {m.id: m.price for m in models.monitors}
+    cost["price_in/cached/out"] = [
+        f"{prices[m].input}/{prices[m].cached_input}/{prices[m].output}" for m in cost.index
+    ]
+    return cost
+
+
+def forecast_table(
+    cost: pd.DataFrame, dry_main: pd.DataFrame, models: ModelsConfig
+) -> pd.DataFrame:
+    """Main-run cost per monitor: dry-run prompt tokens (cl100k) x the pilot's measured
+    tokenizer ratio (provider tokens per cl100k token, against reports/dryrun_pilot.csv) x the
+    pilot's measured cost per 1M input tokens (caching and output included)."""
+    dm = dry_main.groupby("monitor")[["input_tokens", "episodes"]].sum()
+    dpilot = REPORTS_DIR / "dryrun_pilot.csv"
+    ratio = pd.Series(1.0, index=dm.index)
+    if dpilot.exists():
+        dp = pd.read_csv(dpilot).groupby("monitor")["input_tokens"].sum()
+        ratio = (cost["input_tokens"] / dp).reindex(dm.index).fillna(1.0)
+    fc = pd.DataFrame(
+        {
+            "main_input_tokens_cl100k": dm["input_tokens"],
+            "tokenizer_ratio": ratio,
+            "usd_per_1M_input": cost["usd_per_1M_input"].reindex(dm.index),
+        }
+    )
+    fc["forecast_usd"] = (
+        fc["main_input_tokens_cl100k"] * fc["tokenizer_ratio"] * fc["usd_per_1M_input"] / 1e6
+    )
+    fc["forecast_eur"] = fc["forecast_usd"] * models.usd_to_eur
+    return fc
 
 
 def build_report(
@@ -257,26 +322,7 @@ def build_report(
         ]
 
     # 6. caching, tokens, cost
-    calls = df.copy()
-    gm = calls.groupby("monitor")
-    cost = pd.DataFrame(
-        {
-            "episodes": gm.size(),
-            "input_tokens": gm["tok_input_tokens"].sum(),
-            "cached_tokens": gm["tok_cached_tokens"].sum(),
-            "cache_write_tokens": gm["tok_cache_write_tokens"].sum(),
-            "output_tokens": gm["tok_output_tokens"].sum(),
-            "reasoning_tokens": gm["tok_reasoning_tokens"].sum(),
-            "cost_usd": gm["cost_usd"].sum(),
-            "provider_cost_usd": gm["provider_cost_usd"].sum(min_count=1),
-        }
-    )
-    cost["cache_hit_rate"] = cost["cached_tokens"] / cost["input_tokens"]
-    cost["usd_per_1M_input"] = 1e6 * cost["cost_usd"] / cost["input_tokens"]
-    prices = {m.id: m.price for m in models.monitors}
-    cost["price_in/cached/out"] = [
-        f"{prices[m].input}/{prices[m].cached_input}/{prices[m].output}" for m in cost.index
-    ]
+    cost = cost_table(df, models)
     lines += [
         "## 6. Caching, tokens and cost",
         "",
@@ -290,24 +336,7 @@ def build_report(
 
     # 7. forecast
     if dry_main is not None:
-        dm = dry_main.groupby("monitor")[["input_tokens", "episodes"]].sum()
-        # provider tokens per cl100k token, from the pilot's own review prompts
-        dpilot = REPORTS_DIR / "dryrun_pilot.csv"
-        ratio = pd.Series(1.0, index=dm.index)
-        if dpilot.exists():
-            dp = pd.read_csv(dpilot).groupby("monitor")["input_tokens"].sum()
-            ratio = (cost["input_tokens"] / dp).reindex(dm.index).fillna(1.0)
-        fc = pd.DataFrame(
-            {
-                "main_input_tokens_cl100k": dm["input_tokens"],
-                "tokenizer_ratio": ratio,
-                "usd_per_1M_input": cost["usd_per_1M_input"].reindex(dm.index),
-            }
-        )
-        fc["forecast_usd"] = (
-            fc["main_input_tokens_cl100k"] * fc["tokenizer_ratio"] * fc["usd_per_1M_input"] / 1e6
-        )
-        fc["forecast_eur"] = fc["forecast_usd"] * models.usd_to_eur
+        fc = forecast_table(cost, dry_main, models)
         total = fc["forecast_eur"].sum()
         main_len = lengths.loc[lengths["role"] != "pilot"] if lengths is not None else None
         per_pass = int(main_len["shortened_tokens"].sum()) if main_len is not None else None
@@ -357,11 +386,16 @@ def build_report(
 
 def main(argv: Sequence[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description="Pilot report")
-    ap.add_argument("--name", default="pilot")
+    ap.add_argument(
+        "--name",
+        default="pilot",
+        help="log name; a,b,...: later logs replace earlier logs' monitors",
+    )
+    ap.add_argument("--out", help="report name (default: the log name)")
     args = ap.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    df = load_log(EPISODES_DIR / f"{args.name}.jsonl")
+    df = load_logs(args.name.split(","))
     dmain = REPORTS_DIR / "dryrun_main.csv"
     lengths = DERIVED_DIR / "lengths.csv"
     text, table = build_report(
@@ -370,7 +404,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         pd.read_csv(lengths) if lengths.exists() else None,
     )
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
-    out = REPORTS_DIR / ("pilot.md" if args.name == "pilot" else f"{args.name}.md")
+    out = REPORTS_DIR / f"{args.out or args.name}.md"
     out.write_text(text, encoding="utf-8", newline="\n")
     table.to_csv(out.with_name(out.stem + "_monitors.csv"), lineterminator="\n")
     print(text)

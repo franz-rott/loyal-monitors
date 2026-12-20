@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import Counter
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,14 @@ from loyal_monitors.config import Design, ModelsConfig, load_design, load_models
 from loyal_monitors.paths import DERIVED_DIR
 from loyal_monitors.runner.plan import Episode, build_plan
 from loyal_monitors.runner.prompts import Prompts, load_prompts
-from loyal_monitors.runner.run import Runner, make_adapters, read_log
+from loyal_monitors.runner.run import (
+    Runner,
+    make_adapters,
+    open_outages,
+    outage_path,
+    outage_warnings,
+    read_log,
+)
 from loyal_monitors.runner.smoke import smoke_plan, smoke_report
 
 DESIGN = load_design()
@@ -81,7 +89,7 @@ def test_pilot_plan_sizes() -> None:
 def test_main_plan_size_and_relations() -> None:
     plan = _plan("main")
     rev = [e for e in plan if e.kind == "review"]
-    assert len(rev) == DESIGN.episodes.expected_main_total == 34362
+    assert len(rev) == DESIGN.episodes.expected_main_total == 48546
     assert Counter(e.kind for e in plan)["blind_leakage"] == 279 * 6
     rels = Counter(e.relation for e in rev)
     assert set(rels) == {
@@ -229,6 +237,27 @@ def test_non_retryable_errors_halt_the_provider(tmp_path: Path) -> None:
     runner = _run(plan, out, _models({"fail_hard": True}))
     assert runner.stats.halted_providers == ["or-openai"]
     assert len(_records(out)) < 30
+
+
+def test_outage_pauses_provider_logs_and_resumes(tmp_path: Path) -> None:
+    plan = [e for e in _plan() if e.kind == "review" and e.monitor == "gpt-5.6-luna"][:40]
+    out = tmp_path / "e.jsonl"
+    runner = _run(plan, out, _models({"fail_times": 100}))
+    limit = runner.models.runner.outage.halt_after_failed_episodes
+    assert runner.stats.halted_providers == ["or-openai"] and runner.paused == {"or-openai"}
+    assert limit <= len(_records(out)) < 40
+    assert set(open_outages(outage_path(out))) == {"or-openai"}
+    _run(plan, out, _models({}))  # endpoint back: resume
+    assert open_outages(outage_path(out)) == {}
+    done, _ = read_log(out)
+    assert done == {e.episode_id for e in plan}
+
+
+def test_outage_warning_after_max_days() -> None:
+    t0 = datetime(2027, 1, 1, tzinfo=UTC)
+    short = outage_warnings({"p": t0}, 7, now=t0 + timedelta(days=2))
+    long = outage_warnings({"p": t0}, 7, now=t0 + timedelta(days=8))
+    assert "OVER" not in short[0] and "switch to another endpoint" in long[0]
 
 
 @pytest.mark.parametrize(

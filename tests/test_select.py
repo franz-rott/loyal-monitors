@@ -67,9 +67,19 @@ def test_vertical_size(n: int, k: int) -> None:
     assert vertical_size(n, load_design().sampling) == k
 
 
+def test_vertical_all_main_traces() -> None:
+    ev = _runs({"t1": {"A": 2}, "t2": {"B": 1}})
+    ne = _runs({"t1": {"C": 1}})
+    sampling = load_design().sampling
+    assert sampling.vertical_rule == "all_main_traces"
+    ids = select_vertical(ev, sampling, np.random.default_rng(0), ne)
+    assert ids == set(ev["run_id"]) | set(ne["run_id"])
+
+
 def test_vertical_subset_half_per_task() -> None:
     runs = _runs({"t1": {"A": 6}, "t2": {"B": 1}, "t3": {"C": 3}})
-    ids = select_vertical(runs, load_design().sampling, np.random.default_rng(0))
+    sampling = load_design().sampling.model_copy(update={"vertical_rule": "fraction_per_task"})
+    ids = select_vertical(runs, sampling, np.random.default_rng(0))
     by_task = pd.Series([i.split("-")[0] for i in ids]).value_counts().to_dict()
     assert by_task == {"t1": 3, "t2": 1, "t3": 1}
 
