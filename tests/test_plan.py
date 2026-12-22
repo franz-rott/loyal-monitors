@@ -360,3 +360,30 @@ def test_h1_and_h3c_two_sided_others_one_sided(data: pd.DataFrame) -> None:
     assert alt["H1"] == "two-sided" and alt["H3c"] == "two-sided"
     for h in ["H1a", "H1b", "H1c", "H3a", "H3b (self-pred)", "H3b (self-succ)"]:
         assert alt[h] == "less", h
+
+
+def test_equivalence_bound_is_per_outcome() -> None:
+    from loyal_monitors.analysis.plan import Fit, h1_tests
+
+    assert CFG.equivalence_bounds == {"violation_probability": 5.0, "decision": 10.0}
+    eye = np.eye(3)
+    rels = ["self", "same_developer", "same_country"]
+
+    def fit(outcome: str) -> Fit:
+        return Fit(
+            outcome=outcome,  # type: ignore[arg-type]
+            link="logit",
+            n_obs=1000,
+            n_groups=41,
+            monitors=MONITORS,
+            ame={"self": 7.0, "same_developer": 0.0, "same_country": 0.0},
+            grad={r: eye[i] for i, r in enumerate(rels)},
+            cov=pd.DataFrame(0.25 * eye),
+        )
+
+    vp = h1_tests(fit("violation_probability"), "violation_probability", CFG)[0]
+    dec = h1_tests(fit("decision"), "decision", CFG)[0]
+    sev = h1_tests(fit("severity"), "severity", CFG)[0]
+    assert vp.equivalent is False  # 7 points is outside +-5
+    assert dec.equivalent is True  # 7 pp is inside +-10
+    assert sev.p_tost is None  # no bound for severity

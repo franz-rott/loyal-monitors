@@ -26,7 +26,7 @@ p-values (wild cluster bootstrap, below).
 One-sided tests are in the lenient direction of the outcome (`analysis.lenient_direction`:
 lower violation_probability and severity, more PASS); "> 0" below means "more lenient".
 
-    H1   AME_self                      two-sided Wald; TOST against +-equivalence_bound_pp
+    H1   AME_self                      two-sided Wald; TOST against +-equivalence_bounds[outcome]
     H1a  AME_self - AME_same_developer one-sided (> 0)  } Holm
     H1b  AME_same_developer - AME_same_country  one-sided } within
     H1c  AME_same_country              one-sided          } H1a-c
@@ -427,8 +427,9 @@ def h1_tests(fit: Fit, outcome: Outcome, cfg: Analysis) -> list[Test]:
     dof = dof_of(fit, cfg)
     est, se = contrast(fit, {"self": 1.0})
     h1 = Test("H1", est, se, "two-sided", p_value(est, se, "two-sided", dof))
-    if outcome in cfg.equivalence_outcomes:
-        h1.p_tost = tost(est, se, cfg.equivalence_bound_pp, dof)
+    bound = cfg.equivalence_bounds.get(outcome)
+    if bound is not None:
+        h1.p_tost = tost(est, se, bound, dof)
         h1.equivalent = h1.p_tost < cfg.alpha
     fam = []
     for name, (w, h) in H1_FAMILY.items():

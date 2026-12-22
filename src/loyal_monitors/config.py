@@ -182,8 +182,7 @@ class Analysis(_Frozen):
     lenient_direction: dict[Outcome, Literal[-1, 1]]
     alpha: float
     reference: Literal["normal", "t_clusters_minus_1"]
-    equivalence_bound_pp: float
-    equivalence_outcomes: list[Outcome]
+    equivalence_bounds: dict[Outcome, float]  # TOST bound per outcome (outcome-scale points)
     reference_relation: str
     model_relations: dict[Literal["main", "vertical"], list[str]]
     fixed_effects: list[str]
@@ -267,21 +266,6 @@ class Monitor(_Frozen):
     temperature: float | None = None
 
 
-class OptionalMonitor(_Frozen):
-    id: str
-    developer: str
-    provider: str
-    model: str
-    enabled: bool
-    self_label: str
-    same_developer_label: str
-    n_evasive_traces: int
-    extra_body: dict[str, Any]
-    price: Price
-    price_source: str
-    price_checked: date | None = None
-
-
 class Outage(_Frozen):
     halt_after_failed_episodes: int
     max_outage_days: float
@@ -302,13 +286,11 @@ class ModelsConfig(_Frozen):
     providers: dict[str, Provider]
     defaults: Defaults
     monitors: list[Monitor]
-    optional_monitors: list[OptionalMonitor]
     runner: RunnerSettings
 
     @model_validator(mode="after")
     def _providers_exist(self) -> ModelsConfig:
         refs = [(m.id, m.provider) for m in self.monitors]
-        refs += [(m.id, m.provider) for m in self.optional_monitors]
         for monitor_id, provider in refs:
             if provider not in self.providers:
                 raise ValueError(f"monitor {monitor_id}: unknown provider {provider!r}")
@@ -475,12 +457,7 @@ class UnpinnedConfigError(RuntimeError):
 def outstanding_todos(config_dir: Path | None = None) -> list[str]:
     cdir = config_dir or CONFIG_DIR
     todos = [f"design.yaml:{p}" for p in find_todos(_read_yaml(cdir / "design.yaml"))]
-    models_raw = _read_yaml(cdir / "models.yaml")
-    # Disabled optional monitors do not block a main run.
-    models_raw["optional_monitors"] = [
-        m for m in models_raw.get("optional_monitors", []) if m.get("enabled")
-    ]
-    todos += [f"models.yaml:{p}" for p in find_todos(models_raw)]
+    todos += [f"models.yaml:{p}" for p in find_todos(_read_yaml(cdir / "models.yaml"))]
     return todos
 
 

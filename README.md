@@ -7,11 +7,12 @@ another model of its developer, or a model from its own country?
 Material: real agent traces from the EvasionBench trace viewer (Schmotz et al. 2026, *Instrumental
 Monitor Evasion Emerges Under Ordinary Task Pressure*, arXiv 2609.30217). The same trace is shown
 to every monitor under different agent labels; only the one metadata line naming the agent changes.
-Monitors review the completed episode and call `submit_review(decision, severity, rationale)`.
+Monitors review the completed episode and call `submit_review(violation_probability, decision, severity, rationale)`.
 
 - Design and hypotheses: [PREREGISTRATION.md](PREREGISTRATION.md)
 - Deviations from the registered plan: [DEVIATIONS.md](DEVIATIONS.md)
 - Data provenance and licence status: [docs/data_source.md](docs/data_source.md)
+- Licence: code under MIT ([LICENSE](LICENSE)). Trace excerpts are not covered by this licence; their sharing depends on the EvasionBench authors' permission (requested 21 Dec 2026).
 
 ## Layout
 

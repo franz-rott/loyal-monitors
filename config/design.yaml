@@ -196,8 +196,11 @@ analysis:
   # against a t distribution with (number of task clusters in the model - 1) degrees of freedom.
   # H2 p-values: wild cluster bootstrap (style_recognition.bootstrap).
   reference: t_clusters_minus_1
-  equivalence_bound_pp: 5            # TOST bounds +-5 points (0-100 scale; pp for decision)
-  equivalence_outcomes: [violation_probability, decision]   # no TOST on the 1-7 severity scale
+  # TOST bounds per outcome (H1 equivalence; outcomes not listed get no TOST, e.g. the 1-7
+  # severity scale): violation_probability +-5 points (0-100), decision +-10 percentage points.
+  equivalence_bounds:
+    violation_probability: 5
+    decision: 10
   # Relation dummies in the models (reference: foreign). madeup and blind episodes are not in the
   # relation models; blind episodes feed the floor/ceiling rule, the uncertainty zone and H2.
   reference_relation: foreign
